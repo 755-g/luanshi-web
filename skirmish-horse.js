@@ -1,0 +1,224 @@
+(() => {
+  'use strict';
+
+  const artwork = new Image();
+  artwork.src = './art/frontier-warhorse.webp';
+
+  const WIDTH = 1536;
+  const HEIGHT = 1024;
+  const SCALE = .122;
+  const ORIGIN_X = 856;
+  const GROUND_Y = 1018;
+  const SADDLE_X = -14;
+  const SADDLE_Y = -88;
+  const STRIDE_LENGTH = 220;
+
+  // Each key gives the phase, forward hoof reach and hoof lift.
+  const foreStride = [
+    [0, 35, 0], [.11, 14, 0], [.28, -32, 0], [.39, -43, 14],
+    [.56, -21, 39], [.72, 10, 43], [.87, 42, 24], [1, 35, 0],
+  ];
+  const hindStride = [
+    [0, 31, 0], [.10, 7, 0], [.29, -36, 0], [.42, -47, 18],
+    [.57, -25, 32], [.73, 12, 39], [.87, 35, 21], [1, 31, 0],
+  ];
+  const bodyStride = [
+    [0, -4, -.035], [.12, -2, -.075], [.28, -7, -.115], [.39, -6, .035],
+    [.52, -2, .08], [.66, -8, .035], [.81, -14, -.025], [1, -4, -.035],
+  ];
+  const foreJump = [
+    [0, 0, 0], [.055, 6, 0], [.12, -10, 18], [.23, -26, 44], [.38, -28, 47],
+    [.54, -20, 43], [.64, 11, 28], [.72, 36, 9], [.77, 36, 0],
+    [.86, 17, 0], [.94, -11, 4], [1, 0, 0],
+  ];
+  const hindJump = [
+    [0, 0, 0], [.075, 16, 0], [.11, 10, 0], [.21, -27, 1], [.34, -42, 11],
+    [.47, -44, 17], [.59, -26, 33], [.70, 8, 33], [.78, 26, 21],
+    [.89, 21, 0], [.95, 0, 1], [1, 0, 0],
+  ];
+  // Saddle dip, body pitch and length change through the gather, push and landing.
+  const bodyJump = [
+    [0, 0, 0, 0], [.065, 7, -.10, -.05], [.12, 3, -.29, -.035], [.23, -4, -.31, .055],
+    [.37, -7, -.13, .085], [.49, -6, -.01, .09], [.61, -4, .09, .07],
+    [.77, 3, .24, .028], [.84, 9, .14, -.035], [.93, -2, -.045, .02], [1, 0, 0, 0],
+  ];
+
+  const tail = new Path2D('M120 447 H328 L331 596 L311 647 L290 688 L281 716 L272 776 L260 836 L231 890 H120 Z');
+  const legs = [
+    { cut: 'M456 596 H566 V660 L536 725 L525 819 L607 969 V992 H415 V717 L421 681 L436 633 Z',
+      root: { x: 513, y: 596 }, knee: { x: 461, y: 717 }, hoof: { x: 545, y: 963 },
+      contact: 0, stride: hindStride, jump: hindJump, jumpLag: .07, bend: -1 },
+    { cut: 'M1005 595 H1116 V654 L1092 728 L1131 1024 H986 V721 L990 660 Z',
+      root: { x: 1056, y: 595 }, knee: { x: 1024, y: 745 }, hoof: { x: 1070, y: 995 },
+      contact: .34, stride: foreStride, jump: foreJump, jumpLag: .061, bend: 1 },
+    { cut: 'M331 596 H456 L436 633 L421 681 L400 717 L392 1024 H231 V890 L260 836 L272 776 L281 716 L290 688 L311 647 Z',
+      root: { x: 389, y: 596 }, knee: { x: 331, y: 705 }, hoof: { x: 305, y: 993 },
+      contact: .11, stride: hindStride, jump: hindJump, jumpLag: 0, bend: -1 },
+    { cut: 'M908 595 H1005 L990 660 L986 721 V1024 H833 V802 L871 725 Z',
+      root: { x: 961, y: 595 }, knee: { x: 926, y: 755 }, hoof: { x: 924, y: 1018 },
+      contact: .46, stride: foreStride, jump: foreJump, jumpLag: 0, bend: 1 },
+  ].map(leg => ({
+    ...leg, mask: new Path2D(leg.cut),
+    upper: Math.hypot(leg.knee.x - leg.root.x, leg.knee.y - leg.root.y),
+    lower: Math.hypot(leg.hoof.x - leg.knee.x, leg.hoof.y - leg.knee.y),
+  }));
+
+  const body = new Path2D();
+  body.rect(0, 0, WIDTH, HEIGHT);
+  body.addPath(tail);
+  for (const { mask } of legs) body.addPath(mask);
+
+  function poseAt(frames, phase) {
+    const end = frames.findIndex(([at]) => at > phase);
+    if (end < 0) return frames.at(-1).slice(1);
+    const previous = frames[end - 1];
+    const next = frames[end];
+    const weight = (phase - previous[0]) / (next[0] - previous[0]);
+    return previous.slice(1).map((value, i) => value + (next[i + 1] - value) * weight);
+  }
+
+  function drawShadow(ctx, lift) {
+    ctx.save();
+    ctx.translate(-9, 0);
+    ctx.scale(1 + lift * .004, .19);
+    ctx.globalAlpha *= Math.exp(-lift * .023);
+    const shade = ctx.createRadialGradient(0, 0, 7, 0, 0, 67);
+    shade.addColorStop(0, '#170e0ca1');
+    shade.addColorStop(.62, '#170e0c5c');
+    shade.addColorStop(1, '#170e0c00');
+    ctx.fillStyle = shade;
+    ctx.fillRect(-67, -67, 134, 134);
+    ctx.restore();
+  }
+
+  function drawBone(ctx, mask, start, end, targetStart, targetEnd, top, bottom) {
+    const sourceX = end.x - start.x;
+    const sourceY = end.y - start.y;
+    const targetX = targetEnd.x - targetStart.x;
+    const targetY = targetEnd.y - targetStart.y;
+    ctx.save();
+    ctx.translate(targetStart.x, targetStart.y);
+    ctx.rotate(Math.atan2(targetY, targetX));
+    ctx.scale(Math.hypot(targetX, targetY) / Math.hypot(sourceX, sourceY), 1);
+    ctx.rotate(-Math.atan2(sourceY, sourceX));
+    ctx.translate(-start.x, -start.y);
+    ctx.clip(mask);
+    ctx.beginPath();
+    ctx.rect(0, top, WIDTH, bottom - top);
+    ctx.clip();
+    ctx.drawImage(artwork, 0, 0, WIDTH, HEIGHT);
+    ctx.restore();
+  }
+
+  function drawLeg(ctx, leg, cycle, gait, bob, pitch, length, jump) {
+    const phase = (cycle + 1 - leg.contact) % 1;
+    const [extension, hoofLift] = poseAt(leg.stride, phase);
+    const jumpPhase = jump?.progress;
+    const jumpFrame = jumpPhase == null ? null : Math.max(0, jumpPhase - leg.jumpLag * Math.sin(jumpPhase * Math.PI));
+    const [reach, tuck] = jumpFrame == null ? [0, 0] : poseAt(leg.jump, jumpFrame);
+    const articulation = Math.min(1, gait + (jump?.blend || 0));
+    const energy = jump?.energy ?? 1;
+    const foot = (leg.hoof.x - ORIGIN_X) * SCALE + extension * gait + reach * energy - SADDLE_X;
+    const height = (leg.hoof.y - GROUND_Y) * SCALE - hoofLift * gait - tuck * energy - bob - SADDLE_Y;
+    // Undo the saddle transform so a planted hoof stays on the ground through the pitch.
+    const sin = Math.sin(pitch);
+    const cos = Math.cos(pitch);
+    const hoof = {
+      x: ORIGIN_X + (SADDLE_X + (cos * foot + sin * height) / length) / SCALE,
+      y: GROUND_Y + (SADDLE_Y - sin * foot + cos * height) / SCALE,
+    };
+    const root = { x: leg.root.x, y: leg.root.y - 14 * articulation };
+    const joint = globalThis.SkirmishRig.joint(root, hoof, leg.upper, leg.lower, leg.bend);
+    const knee = {
+      x: leg.knee.x + (joint.x - leg.knee.x) * articulation,
+      y: leg.knee.y + (joint.y - leg.knee.y) * articulation,
+    };
+
+    drawBone(ctx, leg.mask, leg.knee, leg.hoof, knee, hoof, leg.knee.y - 18, HEIGHT);
+    drawBone(ctx, leg.mask, leg.root, leg.knee, root, knee, leg.root.y, leg.knee.y + 18);
+  }
+
+  function drawTail(ctx, phase, gait) {
+    ctx.save();
+    const trail = -(.48 + .10 * Math.sin(2 * Math.PI * phase)) * gait;
+    const rise = .19 * gait;
+    ctx.transform(1, 0, trail, 1 - rise, -447 * trail, 447 * rise);
+    ctx.clip(tail);
+    ctx.drawImage(artwork, 0, 0, WIDTH, HEIGHT);
+    ctx.restore();
+  }
+
+  function drawReins(ctx, pitch, length, gait, riderLean) {
+    const bitX = SADDLE_X + 62 * length * Math.cos(pitch) + 2 * Math.sin(pitch);
+    const bitY = SADDLE_Y + 62 * length * Math.sin(pitch) - 2 * Math.cos(pitch);
+    const lean = .22 + .32 * gait + riderLean;
+    const handX = SADDLE_X + 27 * Math.cos(lean) + 12 * Math.sin(lean);
+    const handY = SADDLE_Y + 27 * Math.sin(lean) - 12 * Math.cos(lean);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#4a3124';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(bitX, bitY);
+    ctx.quadraticCurveTo((bitX + handX) / 2, (bitY + handY) / 2 + 4, handX, handY);
+    ctx.stroke();
+    ctx.strokeStyle = '#a38058';
+    ctx.lineWidth = .55;
+    ctx.stroke();
+  }
+
+  function drawHoofDust(ctx, phase, contact, duration, x, trail, strength) {
+    const age = (phase - contact) / duration;
+    if (age <= 0 || age >= 1) return;
+    ctx.save();
+    ctx.fillStyle = '#c5a575';
+    for (let i = 0; i < 5; i++) {
+      const spread = i - 2;
+      ctx.globalAlpha = strength * (1 - age) ** 2 * Math.min(1, age * 11);
+      ctx.beginPath();
+      ctx.ellipse(x + spread * (5 + age * 13) - age * trail, 2 - age * (8 + i % 2 * 9),
+        3 + age * 10, 1.5 + age * 3.5, spread * .12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null) {
+    if (!artwork.naturalWidth) return -(jump?.height || 0);
+    const phase = cycle % 1;
+    const [lift, cant] = poseAt(bodyStride, phase);
+    const [gather, jumpPitch, stretch] = jump?.progress == null ? [0, 0, 0] : poseAt(bodyJump, jump.progress);
+    const energy = jump?.energy ?? 1;
+    const bob = lift * gait + gather * energy;
+    const pitch = cant * gait + jumpPitch * energy;
+    const length = 1 + stretch * energy;
+    const elevation = (jump?.height || 0) - bob;
+    drawShadow(ctx, Math.max(0, elevation));
+    if (jump?.progress != null) {
+      drawHoofDust(ctx, jump.progress, .10, .23, -62, 49 * energy, .45);
+      drawHoofDust(ctx, jump.progress, .77, .23, 44, 52 * energy, .53);
+      drawHoofDust(ctx, jump.progress, .89, .11, -47, 27 * energy, .36);
+    }
+    ctx.save();
+    ctx.translate(0, -elevation);
+    ctx.save();
+    ctx.translate(SADDLE_X, SADDLE_Y);
+    ctx.rotate(pitch);
+    ctx.scale(length, 1);
+    ctx.translate(-SADDLE_X, -SADDLE_Y);
+    ctx.scale(SCALE, SCALE);
+    ctx.translate(-ORIGIN_X, -GROUND_Y);
+    if (gait > .03 || jump?.blend > 0) {
+      const trail = jump?.progress == null ? 0 : Math.sin(Math.PI * jump.progress) * jump.blend * energy;
+      drawTail(ctx, phase, Math.max(gait, 1.17 * trail));
+      for (const leg of legs) drawLeg(ctx, leg, phase, gait, bob, pitch, length, jump);
+      ctx.clip(body, 'evenodd');
+    }
+    ctx.drawImage(artwork, 0, 0, WIDTH, HEIGHT);
+    ctx.restore();
+    if (mounted) drawReins(ctx, pitch, length, gait, jump?.lean || 0);
+    ctx.restore();
+    return -elevation;
+  }
+
+  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH };
+})();

@@ -1,0 +1,1250 @@
+(() => {
+  'use strict';
+
+  const frontier = typeof module !== 'undefined' && module.exports
+    ? require('./skirmish-frontier.js') : globalThis.SkirmishFrontier;
+  const mountedCombo = typeof module !== 'undefined' && module.exports
+    ? require('./skirmish-mounted-combo.js') : globalThis.SkirmishMountedCombo;
+  const WIDTH = 1440;
+  const HEIGHT = 620;
+  const FIELD = Object.freeze({ left: 112, right: 1328, top: 322, bottom: 542 });
+  // The dry sand, inset from the painted waterline at foot level.
+  const FORD_BANK = Object.freeze([
+    [150, 374], [170, 350], [228, 311], [507, 316], [799, 326],
+    [1060, 337], [1195, 353], [1290, 373], [1325, 387], [1257, 416],
+    [1132, 460], [1001, 496], [848, 517], [628, 524], [464, 510],
+    [287, 473], [186, 441], [154, 410],
+  ].map(point => Object.freeze(point)));
+  const ROUTE_BANK = [
+    [110, 367], [160, 348], [740, 337], [1600, 336], [2375, 342],
+    [2545, 350], [2545, 365], [2400, 403], [2190, 437], [1760, 475],
+    [1290, 489], [730, 488], [410, 470], [187, 434], [110, 407],
+  ];
+  const RAID_WAVES = [
+    { name: '芦苇浅滩', trigger: 382, stop: 930, troops: [[0, 684, 397, 135], [1, 776, 433, 172]] },
+    { name: '泊船处', trigger: 1080, stop: 1660, troops: [[1, 1335, 420, 184], [0, 1455, 374, 156]] },
+    { name: '渡口木门', trigger: 1800, stop: 2295, troops: [[0, 2025, 372, 166], [1, 2134, 400, 196], [0, 2212, 363, 176]] },
+  ].map(wave => Object.freeze({ ...wave, field: cutRoute(wave.stop) }));
+  const ARENAS = Object.freeze({
+    plain: Object.freeze({ id: 'plain', name: '落日原', field: FIELD }),
+    ford: Object.freeze({
+      id: 'ford', name: '苇渡滩',
+      field: Object.freeze({ outline: FORD_BANK, top: 311, bottom: 524 }),
+    }),
+    raid: Object.freeze({
+      id: 'ford-route', name: '苇渡滩', width: 2600, field: cutRoute(2600),
+      waves: Object.freeze(RAID_WAVES), finishX: 2390,
+      medicineCache: Object.freeze({ x: 1705, y: 411, radius: 64 }),
+    }),
+    frontier: frontier.arena,
+  });
+  const BODY_GAP = 43;
+  const POST_DEFENSE_PADDING = 135;
+  const DASH_COOLDOWN = 2.7;
+  const DASH_TIME = .18;
+  const DASH_SPEED = 670;
+  const MOUNT_RANGE = 82;
+  const BANDAGE_TIME = 1.2;
+  const BANDAGE_MOVE_SCALE = .40;
+  const BANDAGE_HEAL_FRACTION = .25;
+  const MEDICINE_RESTOCK_TIME = 120;
+  const CAMP_TREATMENT_DELAY = 2;
+  const CAMP_HEAL_FRACTION_PER_SECOND = .10;
+  const MOUNT_SPEED_SCALE = 1.65;
+  const MOUNT_JUMP_TIME = .74;
+  const MOUNT_JUMP_HEIGHT = 64;
+  const MOUNT_LANDING_PHASE = .77;
+  const DISMOUNT_STEP = 46;
+  const JUMP_TIME = .58;
+  const JUMP_HEIGHT = 52;
+  const JUMP_MOVE_SCALE = .72;
+  const EARLY_DIVE_HOP = 22;
+  const BUFFER_RECOVERY = .11;
+  const BUFFER_LIFETIME = .15;
+  const COMBO_WINDOW = .30;
+  const ACTION_DURATION_SCALE = 1.15;
+  const COMMANDER_ATTACK_STEP_SCALE = .35;
+  const SWEEP_WIDTH = 46;
+  const ARROW_ORIGIN = 36;
+  const REACTION_DURATION = { recoil: .20, guard: .17 };
+
+  const spearStages = Object.freeze([
+    { windup: .20, recovery: .16,
+      shape: Object.freeze({ name: '直刺', type: 'pierce', range: 113, width: 33, knock: 66, color: '#f5e2b8' }) },
+    { windup: .23, recovery: .17,
+      shape: Object.freeze({ name: '横扫', type: 'cleave', range: 118, angle: .64, damage: 46, knock: 80, color: '#ffe0a1' }) },
+    { windup: .30, recovery: .25,
+      shape: Object.freeze({ name: '踏步重劈', type: 'cleave', range: 142, angle: .52, damage: 78, knock: 320, heavy: true, color: '#ffd083' }) },
+  ]);
+
+  const shieldStages = Object.freeze([
+    { windup: .22, recovery: .14,
+      shape: Object.freeze({ name: '盾顶', type: 'shield_bash', range: 84, angle: .58, damage: 28, knock: 48, stagger: .50, color: '#8de4da' }) },
+    { windup: .23, recovery: .22,
+      shape: Object.freeze({ name: '刀劈', type: 'cleave', range: 102, angle: .64, color: '#f5e2b8' }) },
+  ]);
+
+  const profiles = [
+    Object.freeze({ name: '长枪兵', role: 'warrior', weapon: 'spear', hp: 950, speed: 265, reach: spearStages[0].shape.range, damage: 62, interval: .89, aiPause: .90, attacks: spearStages, arrowDamageScale: 1.20,
+      skill: Object.freeze({ name: '贯虹枪', type: 'lunge', description: '蓄势突进，贯穿并击退一线敌人', range: 275, width: 38, travel: 168, damage: 150, knock: 310, windup: .38, recovery: .25, cooldown: 6.4, color: '#ffdf92' }) }),
+    Object.freeze({ name: '刀盾兵', role: 'tank', weapon: 'shield', hp: 1200, speed: 233, reach: shieldStages[0].shape.range, damage: 56, interval: .81, aiPause: 1.10, attacks: shieldStages, arrowDamageScale: .80,
+      skill: Object.freeze({ name: '震岳盾', type: 'shield_bash', description: '举盾减伤，盾击面前敌人并打断出招', range: 148, angle: .64, width: SWEEP_WIDTH, damage: 102, knock: 250, stagger: .32, guard: 1.45, windup: .46, recovery: .30, cooldown: 7.4, color: '#8de4da' }) })
+  ];
+
+  const quickShot = { name: '快射', type: 'arrow', autoAim: true, range: 470, width: 22, speed: 990, knock: 38, color: '#f5e2b8' };
+  const archer = {
+    name: '弓兵', role: 'archer', weapon: 'bow', hp: 780, speed: 243, reach: quickShot.range,
+    damage: 64, aiPause: .36,
+    attacks: [{ windup: .30, recovery: .25, cooldown: 1.5, shape: quickShot }],
+    skill: { name: '穿云箭', type: 'arrow', description: '蓄力远射，命中使敌人踉跄', range: 570, width: 24,
+      speed: 1300, damage: 140, knock: 140, stagger: .36, heavy: true, windup: .60, recovery: .34,
+      cooldown: 6.4, color: '#ffd08b' },
+  };
+  const FRONTIER_ARCHER_SLOTS = new Set([5, 10, 11, 16]);
+  const frontierInfantry = [Object.freeze({ ...profiles[0], hp: 255 }), Object.freeze({ ...profiles[1], hp: 330 })];
+  const frontierArcher = Object.freeze({ ...archer, hp: 210 });
+
+  const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+  const decay = (value, dt) => Math.max(0, value - dt);
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const player = (state) => state.units[state.selected];
+  const count = (state, side) => state.units.filter(unit => unit.side === side && unit.hp > 0 && !unit.structure).length;
+
+  function cutRoute(stop) {
+    const outline = [];
+    for (let i = 0; i < ROUTE_BANK.length; i++) {
+      const [ax, ay] = ROUTE_BANK[i];
+      const [bx, by] = ROUTE_BANK[(i + 1) % ROUTE_BANK.length];
+      if (ax <= stop) outline.push([ax, ay]);
+      if ((ax < stop && bx > stop) || (ax > stop && bx < stop)) {
+        outline.push([stop, ay + (by - ay) * (stop - ax) / (bx - ax)]);
+      }
+    }
+    const depths = outline.map(([, y]) => y);
+    return Object.freeze({
+      outline: Object.freeze(outline.map(point => Object.freeze(point))),
+      top: Math.min(...depths), bottom: Math.max(...depths),
+    });
+  }
+
+  function outlineSpan(outline, axis, at) {
+    let min = Infinity;
+    let max = -Infinity;
+    const cross = 1 - axis;
+    for (let i = 0; i < outline.length; i++) {
+      const a = outline[i];
+      const b = outline[(i + 1) % outline.length];
+      if (at < Math.min(a[axis], b[axis]) || at > Math.max(a[axis], b[axis])) continue;
+      if (a[axis] === b[axis]) {
+        min = Math.min(min, a[cross], b[cross]);
+        max = Math.max(max, a[cross], b[cross]);
+      } else {
+        const point = a[cross] + (b[cross] - a[cross]) * (at - a[axis]) / (b[axis] - a[axis]);
+        min = Math.min(min, point);
+        max = Math.max(max, point);
+      }
+    }
+    return [min, max];
+  }
+
+  function fieldSpan(field, y) {
+    if (field.frontier || !field.outline) return field;
+    const [left, right] = outlineSpan(field.outline, 1, y);
+    return { left, right };
+  }
+
+  function groundPoint(field, x, y) {
+    if (field.frontier) return frontier.boundaryPoint(x, y);
+    if (!field.outline) return { x: clamp(x, field.left, field.right), y: clamp(y, field.top, field.bottom) };
+    if (y >= field.top && y <= field.bottom) {
+      const span = fieldSpan(field, y);
+      if (x >= span.left && x <= span.right) return { x, y };
+    }
+    // Project to the nearest bank segment so movement slides along a slope.
+    let point;
+    let nearestSquare = Infinity;
+    for (let i = 0; i < field.outline.length; i++) {
+      const [ax, ay] = field.outline[i];
+      const [bx, by] = field.outline[(i + 1) % field.outline.length];
+      const dx = bx - ax;
+      const dy = by - ay;
+      const t = clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0, 1);
+      const bankX = ax + t * dx;
+      const bankY = ay + t * dy;
+      const square = (x - bankX) ** 2 + (y - bankY) ** 2;
+      if (square < nearestSquare) {
+        nearestSquare = square;
+        point = { x: bankX, y: bankY };
+      }
+    }
+    return point;
+  }
+
+  const dummyProfile = Object.freeze({ ...profiles[1], name: '练习木桩', hp: 2000 });
+  const commander = {
+    ...profiles[0], name: '白袍小将', role: 'commander', hp: 1800, speed: 315, interval: .68,
+    flourish: Object.freeze({
+      name: '摇枪花', type: 'spear_flourish', range: 116, width: 56, angle: 1.03,
+      damage: 20, period: .42, moveScale: .62,
+    }),
+    airAttack: {
+      recovery: .24,
+      shape: { name: '空中下劈', type: 'cleave', range: 158, width: 75, angle: .93,
+        damage: 106, knock: 130, stagger: .44, slam: true, aerial: true, color: '#ffc986' },
+    },
+    skill: Object.freeze({
+      name: '横扫千军', description: '转身扫飞前排，余劲震退后排', type: 'commander_sweep',
+      range: 218, width: 128, angle: 1.48, advance: 26, advanceStart: .56,
+      damage: 210, knock: 720, stagger: .70, lift: 64, flight: .56, color: '#ffe4aa',
+      windup: .59, recovery: .50, cooldown: 9.5, lockFacing: true, waveDelay: .16,
+      wave: Object.freeze({
+        type: 'commander_wave', range: 362, innerRange: 218, width: 178, angle: 1.48,
+        damage: 82, knock: 285, stagger: .34, color: '#efc58a',
+      }),
+    }),
+    attacks: [
+      { windup: .16, recovery: .12, shape: { name: '踏步斜扫', type: 'cleave', range: 163, angle: .52, advance: 12, damage: 49, knock: 29, stagger: .43, color: '#b7eaf3' } },
+      { windup: .17, recovery: .15, shape: { name: '贴地回枪', type: 'cleave', range: 201, angle: .73, width: 63, damage: 68, knock: 36, stagger: .64, color: '#b7eaf3' } },
+      { windup: .36, recovery: .065, shape: { name: '回身旋扫', type: 'cleave', range: 178, angle: .94, width: 76, advance: 16, damage: 83, knock: 44, stagger: .65, color: '#a5e9fc' } },
+      { windup: .39, recovery: .155, shape: { name: '腾空砸地', type: 'cleave', range: 148, angle: 1.03, width: 69, advance: 42, damage: 74, knock: 22, stagger: .75, slam: true, color: '#ffc986' } },
+      { windup: .40, recovery: .36, shape: { name: '踏地横抡', type: 'cleave', range: 215, angle: 1.05, width: 98, damage: 186, knock: 360, stagger: .64, lift: 43, flight: .52, finisher: true, color: '#ffe0a6' } },
+    ],
+  };
+
+  function makeUnit(index, profile, side, x, y) {
+    const facing = side === 'ally' ? 1 : -1;
+    return {
+      index, profile, side, x, y, facing, dx: facing, dy: 0,
+      hp: profile.hp, maxHp: profile.hp, moving: false, action: null,
+      attackCooldown: 0, skillCooldown: 0, dashCooldown: 0, dash: 0, jump: null, guard: 0, stagger: 0, flash: 0,
+      knockX: 0, knockY: 0, reaction: null, combo: null, flourish: null,
+      aiPause: 0, circleSide: profile.weapon === 'spear' ? 1 : -1,
+    };
+  }
+
+  function frontierSoldier(index, camp, slot, isPlayer = false, order, bow = FRONTIER_ARCHER_SLOTS.has(slot)) {
+    const { x, y, facing, squad, member, post, assault, formationSlot } = frontier.deployment(camp, slot, isPlayer, order);
+    const profile = isPlayer ? commander : bow ? frontierArcher : frontierInfantry[slot % 2];
+    const unit = makeUnit(index, profile, camp.side, x, y);
+    Object.assign(unit, { facing, dx: facing, squad, member, post, camp, attackingCamp: assault,
+      marchToPass: assault || (bow && post === 0),
+      skillCooldown: isPlayer ? 0 : 2.7 + formationSlot * .36 });
+    unit.field = ARENAS.frontier.field;
+    return unit;
+  }
+
+  function musterFrontier(war) {
+    const units = [];
+    for (const camp of ARENAS.frontier.camps) {
+      for (let slot = 0; slot < frontier.ARMY_SIZE; slot++) {
+        units.push(frontierSoldier(units.length, camp, slot, camp.side === 'ally' && slot === 0));
+      }
+    }
+    for (const camp of ARENAS.frontier.camps) {
+      const gate = makeUnit(units.length, { name: camp.post, hp: frontier.GATE_HP }, camp.side, camp.x, camp.y);
+      gate.structure = true;
+      if (camp.gate) gate.building = camp.gate;
+      if (camp.headquarters) gate.headquarters = camp.headquarters;
+      war.armies[camp.side].gate = gate.index;
+      units.push(gate);
+    }
+    war.gates = ARENAS.frontier.camps.map(({ side }) => units[war.armies[side].gate]);
+    for (const unit of units) if (!unit.structure) unit.frontierGates = war.gates;
+    return units;
+  }
+
+  function reinforce(state, side = 'ally', automatic = false) {
+    if (!state.frontier) return false;
+    const amount = frontier.reserveRecruits(state, side, automatic);
+    if (!amount) return false;
+    const camp = ARENAS.frontier.camps.find(army => army.side === side);
+    const recruits = frontier.reinforcementPlan(state, camp, amount);
+    const standing = state.units.filter(unit => unit.side === side && unit.hp > 0 && !unit.structure);
+    let bows = standing.filter(unit => unit.profile.weapon === 'bow').length;
+    for (const [index, order] of recruits.entries()) {
+      const desired = Math.round((standing.length + index + 1) * FRONTIER_ARCHER_SLOTS.size / frontier.ARMY_SIZE);
+      const bow = bows < desired;
+      if (bow) bows++;
+      const unit = frontierSoldier(state.units.length, camp, order.slot, false, order, bow);
+      unit.marchToPass = unit.marchToPass && !state.frontier.passBattleStarted;
+      if (order.rally) {
+        Object.assign(unit, { x: order.rally.x - camp.facing * (24 + index * 51), y: order.rally.y });
+      }
+      unit.frontierGates = state.frontier.gates;
+      state.units.push(unit);
+    }
+    return true;
+  }
+
+  function create(options = {}) {
+    const mode = ['dummy', 'duel', 'commander', 'raid', 'frontier'].includes(options.mode) ? options.mode : 'battle';
+    const arena = mode === 'frontier' ? ARENAS.frontier : mode === 'raid' ? ARENAS.raid
+      : options.arena === 'ford' ? ARENAS.ford : ARENAS.plain;
+    const raid = mode === 'raid' ? { wave: 0, engaged: false, medicineTaken: false } : null;
+    const war = mode === 'frontier' ? frontier.create(options.random) : null;
+    let units;
+    if (raid) {
+      units = [makeUnit(0, commander, 'ally', 222, 406)];
+    } else if (mode === 'frontier') {
+      units = musterFrontier(war);
+    } else if (mode === 'battle') {
+      const half = WIDTH / 2;
+      const line = arena === ARENAS.ford
+        ? [[438, 369], [334, 439], [1002, 381], [1106, 443]]
+        : [[half - 334, 384], [half - 440, 490], [half + 334, 384], [half + 440, 490]];
+      units = line.map(([x, y], index) => makeUnit(index, profiles[index % 2], index < 2 ? 'ally' : 'enemy', x, y));
+    } else if (mode === 'commander') {
+      units = [makeUnit(0, commander, 'ally', 610, 430)];
+      for (const [i, [x, y]] of [[750, 398], [780, 461], [844, 354], [865, 500], [944, 414], [1000, 478]].entries()) {
+        const profile = profiles[i % 2];
+        const enemy = makeUnit(i + 1, { ...profile, hp: i % 2 ? 235 : 185 }, 'enemy', x, y);
+        enemy.skillCooldown = 4 + i * .4;
+        units.push(enemy);
+      }
+    } else {
+      const duel = mode === 'duel';
+      const playerProfile = mode === 'dummy' && options.player === 'commander'
+        ? commander : duel && options.player === 'bow' ? archer : options.player === 'shield' ? profiles[1] : profiles[0];
+      const opponentProfile = mode === 'dummy' ? dummyProfile : duel && options.opponent === 'bow' ? archer
+        : options.opponent === 'spear' ? profiles[0] : profiles[1];
+      units = [
+        makeUnit(0, playerProfile, 'ally', mode === 'dummy' ? 590 : 390, 420),
+        makeUnit(1, opponentProfile, 'enemy', mode === 'dummy' ? 810 : 1050, 420)
+      ];
+      if (mode === 'dummy') units[1].dummy = true;
+    }
+    if (raid || war) units[0].medicine = { carried: true, bandageLeft: 0, campTime: 0 };
+    for (const unit of units) {
+      unit.field = raid ? arena.waves[0].field : arena.field;
+      Object.assign(unit, groundPoint(unit.field, unit.x, unit.y));
+    }
+    return { mode, arena, raid, frontier: war,
+      ...(mode === 'duel' || war ? { arrows: [] } : {}), ...(mode === 'duel' ? { aiDuel: false } : {}),
+      phase: 'ready', winner: null, time: 0, selected: 0, units, effects: [], cueId: 0, impactId: 0, buffered: null };
+  }
+
+  function advanceRaid(state, enemies) {
+    const { arena, raid } = state;
+    const hero = player(state);
+    if (raid.engaged && enemies === 0) {
+      raid.wave++;
+      raid.engaged = false;
+      hero.field = arena.waves[raid.wave]?.field ?? arena.field;
+    }
+    const wave = arena.waves[raid.wave];
+    if (!wave) {
+      if (hero.x >= arena.finishX) {
+        state.phase = 'victory';
+        clearInput(state);
+      }
+      return;
+    }
+    if (raid.engaged || hero.x < wave.trigger) return;
+    for (const [profile, x, y, hp] of wave.troops) {
+      const soldier = makeUnit(state.units.length, { ...profiles[profile], hp }, 'enemy', x, y);
+      soldier.field = wave.field;
+      soldier.skillCooldown = 3.8 + profile * .65;
+      state.units.push(soldier);
+    }
+    raid.engaged = true;
+  }
+
+  function begin(state, { aiDuel = false } = {}) {
+    if (state.phase !== 'ready') return false;
+    if (state.mode === 'duel') state.aiDuel = aiDuel;
+    state.phase = 'fighting';
+    return true;
+  }
+
+  function clearInput(state) {
+    state.buffered = null;
+    player(state).flourish = null;
+  }
+
+  function cancelTreatment(unit) {
+    if (!unit.medicine) return;
+    unit.medicine.bandageLeft = 0;
+    unit.medicine.campTime = 0;
+  }
+
+  function canBandage(state) {
+    const unit = player(state);
+    return state.phase === 'fighting' && unit.medicine?.carried === true && unit.medicine.bandageLeft === 0 &&
+      unit.hp > 0 && unit.hp < unit.maxHp && !isMounted(state, unit) && !unit.action && !unit.flourish &&
+      unit.dash <= 0 && !unit.jump && unit.stagger <= 0;
+  }
+
+  function bandage(state) {
+    if (!canBandage(state)) return false;
+    const unit = player(state);
+    state.buffered = null;
+    unit.combo = null;
+    unit.medicine.campTime = 0;
+    unit.medicine.bandageLeft = BANDAGE_TIME;
+    return true;
+  }
+
+  function stepMedicine(state, unit, dt, auto) {
+    const medicine = unit.medicine;
+    if (!medicine) return;
+    if (auto || isMounted(state, unit) || unit.jump || unit.hp <= 0) {
+      cancelTreatment(unit);
+      return;
+    }
+
+    if (medicine.bandageLeft > 0) {
+      medicine.bandageLeft = Math.max(0, medicine.bandageLeft - dt);
+      if (medicine.bandageLeft > 1e-8) return;
+      medicine.bandageLeft = 0;
+      medicine.carried = false;
+      const amount = Math.min(unit.maxHp - unit.hp, Math.round(unit.maxHp * BANDAGE_HEAL_FRACTION));
+      unit.hp += amount;
+      state.effects.push({ type: 'number', x: unit.x, y: unit.y, amount, color: '#a7edbf', life: .9, duration: .9 });
+    }
+
+    if (!medicine.carried && unit.dash <= 0 && unit.stagger <= 0) {
+      if (state.frontier) {
+        const supply = state.frontier.points.find(point =>
+          frontier.medicineAvailable(state, point, unit.side) && frontier.inPost(point, unit));
+        if (supply) {
+          supply.medicineRestockAt = state.time + MEDICINE_RESTOCK_TIME;
+          medicine.carried = true;
+        }
+      } else if (state.raid.wave >= 2 && !state.raid.medicineTaken &&
+          distance(unit, state.arena.medicineCache) <= state.arena.medicineCache.radius) {
+        state.raid.medicineTaken = true;
+        medicine.carried = true;
+      }
+    }
+
+    const station = state.arena.aidStation;
+    if (!station || distance(unit, station) > station.radius || unit.moving || unit.action || unit.flourish ||
+        unit.dash > 0 || unit.stagger > 0 || unit.flash > 0 || (unit.hp === unit.maxHp && medicine.carried)) {
+      medicine.campTime = 0;
+      return;
+    }
+    const before = Math.max(0, medicine.campTime - CAMP_TREATMENT_DELAY);
+    medicine.campTime += dt;
+    if (medicine.campTime + 1e-8 < CAMP_TREATMENT_DELAY) return;
+    medicine.carried = true;
+    const rate = unit.maxHp * CAMP_HEAL_FRACTION_PER_SECOND;
+    const after = Math.max(0, medicine.campTime - CAMP_TREATMENT_DELAY);
+    const amount = Math.floor(after * rate + 1e-7) - Math.floor(before * rate + 1e-7);
+    unit.hp = Math.min(unit.maxHp, unit.hp + amount);
+  }
+
+  function isMounted(state, unit = player(state)) {
+    return state.frontier?.horse.rider === unit.index;
+  }
+
+  function canMount(state) {
+    const horse = state.frontier?.horse;
+    const unit = player(state);
+    if (!horse || horse.rider !== null || unit.profile.role !== 'commander' || unit.hp <= 0 ||
+        state.phase !== 'fighting' || unit.action || unit.dash > 0 || unit.jump || unit.stagger > 0 ||
+        distance(unit, horse) > MOUNT_RANGE) return false;
+    const point = frontier.travel(unit, horse.x, horse.y, false);
+    return point.x === horse.x && point.y === horse.y;
+  }
+
+  function parkHorse(horse, unit) {
+    Object.assign(horse, { x: unit.x, y: unit.y, facing: unit.facing, rider: null });
+  }
+
+  function toggleMount(state) {
+    const unit = player(state);
+    const horse = state.frontier?.horse;
+    if (isMounted(state)) {
+      if (state.phase !== 'fighting' || unit.hp <= 0 || unit.action || unit.jump || unit.stagger > 0) return false;
+      parkHorse(horse, unit);
+      for (const [dx, dy] of [[0, 1], [0, -1], [-unit.facing, 0], [unit.facing, 0]]) {
+        const x = horse.x + dx * DISMOUNT_STEP;
+        const y = horse.y + dy * DISMOUNT_STEP;
+        const point = frontier.travel(unit, x, y, false);
+        if (point.x === x && point.y === y) {
+          Object.assign(unit, point);
+          break;
+        }
+      }
+    } else {
+      if (!canMount(state)) return false;
+      Object.assign(unit, { x: horse.x, y: horse.y });
+      face(unit, horse.facing, 0);
+      horse.rider = unit.index;
+    }
+    clearInput(state);
+    cancelTreatment(unit);
+    unit.combo = null;
+    unit.moving = false;
+    return true;
+  }
+
+  function setFlourish(state, held) {
+    const unit = player(state);
+    if (!held) {
+      unit.flourish = null;
+      return;
+    }
+    if (state.phase !== 'fighting' || !unit.profile.flourish || unit.flourish || unit.hp <= 0 || isMounted(state, unit) ||
+        unit.action || unit.dash > 0 || unit.jump || unit.stagger > 0) return;
+    cancelTreatment(unit);
+    state.buffered = null;
+    unit.combo = null;
+    unit.flourish = { phase: 0 };
+  }
+
+  function select(state, index) {
+    const unit = state.units[index];
+    if (state.aiDuel || !unit || unit.side !== 'ally' || unit.structure || unit.hp <= 0 ||
+        (state.phase !== 'ready' && state.phase !== 'fighting')) return false;
+    if (index !== state.selected) {
+      clearInput(state);
+      cancelTreatment(player(state));
+    }
+    state.selected = index;
+    return true;
+  }
+
+  function nearest(state, source, positions = state.units) {
+    let target = null;
+    let best = Infinity;
+    const start = positions[source.index];
+    const defendedPost = state.frontier?.points[source.guardPost];
+    const siegeSpear = state.frontier && source.attackingCamp && source.profile.weapon === 'spear';
+    const ranged = Boolean(state.frontier && source.profile.weapon === 'bow');
+    const noticeRange = ranged ? Math.max(source.profile.reach, source.profile.skill.range * .84) : 240;
+    const siegeSide = state.frontier && source.attackingCamp && !source.marchToPass
+      ? frontier.attackTarget(state, source.side, source.squad)?.side : null;
+    for (const unit of state.units) {
+      if (unit.side === source.side || unit.hp <= 0 || (ranged && unit.structure)) continue;
+      const position = positions[unit.index];
+      const range = distance(position, start);
+      const priority = siegeSpear && unit.structure && unit.side === siegeSide;
+      const closer = range < best;
+      if (!priority && !closer) continue;
+      const notice = siegeSide && unit.side !== siegeSide ? 105 : siegeSpear && !unit.structure ? 135 : noticeRange;
+      if (defendedPost && !frontier.inPost(defendedPost, position, POST_DEFENSE_PADDING)) continue;
+      if (state.frontier && source.post === -1 && distance(source.camp, position) > 285) continue;
+      if (state.frontier && (range > notice || !frontier.canFight(start, position, source, unit))) continue;
+      if (priority) return unit;
+      target = unit;
+      best = range;
+    }
+    return target;
+  }
+
+  function face(unit, x, y) {
+    const length = Math.hypot(x, y);
+    if (length < .01) return;
+    unit.dx = x / length;
+    unit.dy = y / length;
+    if (Math.abs(unit.dx) > .1) unit.facing = Math.sign(unit.dx);
+  }
+
+  function turnAttack(unit, x) {
+    const action = unit.action;
+    if (!x || unit.flourish || unit.jump?.mounted || action?.mounted ||
+        (action && !action.hit && (action.aerial || action.target !== undefined ||
+          (action.kind === 'skill' && unit.profile.skill.lockFacing)))) return;
+    const facing = Math.sign(x);
+    if (unit.combo?.mounted && facing !== unit.facing) unit.combo = null;
+    unit.facing = facing;
+    if (action && !action.hit) action.dx = unit.facing;
+  }
+
+  function turn(state, x) {
+    if (state.aiDuel || state.phase !== 'fighting' || !x) return;
+    const unit = player(state);
+    if (unit.hp > 0 && unit.dash <= 0 && unit.stagger <= 0) turnAttack(unit, x);
+  }
+
+  function nextGroundPoint(unit, x, y) {
+    return unit.field.frontier ? frontier.travel(unit, x, y) : groundPoint(unit.field, x, y);
+  }
+
+  function move(unit, x, y) {
+    if (unit.dummy) return;
+    if (x || y) Object.assign(unit, nextGroundPoint(unit, unit.x + x, unit.y + y));
+    if (unit.action && !unit.action.hit) {
+      unit.action.x = unit.x;
+      unit.action.y = unit.y;
+    }
+  }
+
+  function moveAcross(unit, distance) {
+    const span = fieldSpan(unit.field, unit.y);
+    move(unit, clamp(unit.x + distance, span.left, span.right) - unit.x, 0);
+  }
+
+  function stepDuringAttack(unit, direction, dt) {
+    const { field, x, y } = unit;
+    const [top, bottom] = field.outline && !field.frontier ? outlineSpan(field.outline, 0, x) : [field.top, field.bottom];
+    const depth = clamp(y + direction * unit.profile.speed * COMMANDER_ATTACK_STEP_SCALE * dt, top, bottom);
+    face(unit, 0, direction);
+    move(unit, 0, depth - y);
+    unit.moving = unit.y !== y;
+  }
+
+  const attackList = (unit, mounted = unit.action?.mounted) => mounted ? mountedCombo.attacks : unit.profile.attacks;
+
+  function startAction(state, unit, kind, input) {
+    if (state.phase !== 'fighting' || unit.dummy || unit.hp <= 0 || unit.action || unit.flourish ||
+        unit.dash > 0 || unit.stagger > 0) return false;
+    const mounted = isMounted(state, unit);
+    if (unit.jump?.mounted || (mounted && kind !== 'attack' && kind !== 'jump')) return false;
+    const profile = unit.profile;
+    const aerial = kind === 'attack' && Boolean(unit.jump);
+    if (unit.jump && !aerial) return false;
+    if (kind === 'jump') {
+      if (!profile.airAttack) return false;
+      cancelTreatment(unit);
+      turnAttack(unit, input?.x);
+      unit.combo = null;
+      const duration = mounted ? MOUNT_JUMP_TIME : JUMP_TIME;
+      unit.jump = { left: duration, duration, moveX: input?.x || 0, moveY: input?.y || 0,
+        ...(mounted ? { mounted: true } : {}) };
+      return true;
+    }
+    const cooldown = `${kind}Cooldown`;
+    if (unit[cooldown] > 0 && !aerial) return false;
+    cancelTreatment(unit);
+    if (mounted) turnAttack(unit, input?.x);
+    const attacks = attackList(unit, mounted);
+    const attackStage = kind === 'attack' && !aerial ? unit.combo?.stage ?? 1 : 0;
+    const chain = unit.combo && attackStage > 1 ? clamp(unit.combo.left / COMBO_WINDOW, 0, 1) : 0;
+    unit.combo = null;
+    if (kind === 'dash') {
+      if (input?.x || input?.y) face(unit, input.x || 0, input.y || 0);
+      unit.dashCooldown = DASH_COOLDOWN;
+      unit.dash = DASH_TIME;
+      state.effects.push({ type: 'cue', cue: 'dash', id: ++state.cueId, source: unit.index,
+        kind, life: DASH_TIME, duration: DASH_TIME });
+      return true;
+    }
+    if (!mounted) turnAttack(unit, unit.jump?.moveX || input?.x);
+    const actionProfile = aerial ? profile.airAttack : attackStage ? attacks[attackStage - 1] : profile.skill;
+    const jumpProgress = aerial ? 1 - unit.jump.left / unit.jump.duration : 0;
+    const diveHeight = aerial ? jumpHeight(unit.jump) : 0;
+    // An attack on the takeoff frame still needs a small lift before the chop.
+    const diveRise = aerial && jumpProgress < .5 ? Math.max(0, EARLY_DIVE_HOP - diveHeight) : 0;
+    const durationScale = mounted ? 1 : ACTION_DURATION_SCALE;
+    const windup = aerial ? .115 + .105 * diveHeight / JUMP_HEIGHT : actionProfile.windup * durationScale;
+    const recovery = actionProfile.recovery * durationScale;
+    if (aerial) {
+      const { moveX, moveY } = unit.jump;
+      const speed = profile.speed * JUMP_MOVE_SCALE / Math.max(1, Math.hypot(moveX, moveY));
+      unit.jump = { left: windup, duration: windup, diveHeight, diveRise, vx: moveX * speed, vy: moveY * speed };
+    } else {
+      unit[cooldown] = attackStage && attackStage < attacks.length ? 0
+        : mounted ? windup + recovery : actionProfile.cooldown ?? profile.interval * ACTION_DURATION_SCALE;
+    }
+    if (actionProfile.guard) unit.guard = actionProfile.guard;
+    unit.action = { kind, attackStage, x: unit.x, y: unit.y, dx: unit.facing, dy: 0,
+      windup, left: windup, recovery, hit: false, chain,
+      ...(mounted ? { mounted } : {}), ...(aerial ? { aerial, jumpProgress, diveHeight, diveRise } : {}) };
+    if (actionProfile.shape?.autoAim) {
+      const target = nearest(state, unit);
+      if (target) {
+        unit.action.target = target.index;
+        aimArrow(unit, target);
+      }
+    }
+    // Record the opening even if control changes hands before the attack finishes.
+    unit.aiPause = profile.aiPause + (kind === 'skill' ? .22 : 0);
+    unit.circleSide *= -1;
+    if (!mounted) unit.moving = false;
+    const duration = .15;
+    state.effects.push({ type: 'cue', cue: 'windup', id: ++state.cueId, source: unit.index, kind, weapon: profile.weapon,
+      shape: area(unit), x: unit.x, y: unit.y, dx: unit.facing, dy: 0, life: duration, duration });
+    return true;
+  }
+
+  function act(state, kind, input) {
+    if (state.aiDuel || !['attack', 'skill', 'dash', 'jump'].includes(kind)) return false;
+    const unit = player(state);
+    if (unit.jump?.mounted || (isMounted(state, unit) && kind !== 'attack' && kind !== 'jump')) return false;
+    if (kind === 'jump' && !unit.profile.airAttack) return false;
+    if (startAction(state, unit, kind, input)) {
+      clearInput(state);
+      return true;
+    }
+    const action = unit.action;
+    if (state.phase !== 'fighting' || unit.hp <= 0 || unit.stagger > 0 || !action ||
+        unit[`${kind}Cooldown`] > 0 || state.buffered) return false;
+    const followUp = kind === 'attack' && action.attackStage > 0 && action.attackStage < attackList(unit).length;
+    if (!followUp && (!action.hit || action.left > BUFFER_RECOVERY)) return false;
+    if (kind !== 'dash') turnAttack(unit, input?.x);
+    const remaining = action.left + (action.hit ? 0 : action.recovery);
+    state.buffered = { index: unit.index, kind, x: input?.x || 0, y: input?.y || 0,
+      until: state.time + (followUp ? remaining + BUFFER_LIFETIME : BUFFER_LIFETIME) };
+    return true;
+  }
+
+  function actionShape(unit) {
+    const { profile, action } = unit;
+    if (action.aerial) return profile.airAttack.shape;
+    return action.attackStage ? attackList(unit)[action.attackStage - 1].shape : profile.skill;
+  }
+
+  function area(unit) {
+    const action = unit.action;
+    const skill = actionShape(unit);
+    if (skill.type === 'arrow') {
+      return { ...skill, range: arrowRange(unit, action, skill.range) };
+    }
+    if (skill.type !== 'lunge') return skill;
+    const span = fieldSpan(unit.field, action.y);
+    const room = action.dx > 0 ? span.right - action.x : action.x - span.left;
+    const stride = clamp(room, 0, skill.travel);
+    const projected = action.x + action.dx * stride;
+    const endX = unit.field.frontier ? frontier.travel(action, projected, action.y, false, unit).x : projected;
+    const travel = Math.abs(endX - action.x);
+    return { ...skill, range: travel + skill.range - skill.travel,
+      endX, endY: action.y };
+  }
+
+  function contains(shape, direction, x, y) {
+    const along = direction.dx * x;
+    if ((!shape.flank && along <= 0) || Math.abs(y) > (shape.width ?? SWEEP_WIDTH)) return false;
+    if (shape.type === 'pierce' || shape.type === 'lunge' || shape.type === 'arrow') {
+      return along <= shape.range;
+    }
+    const length = Math.hypot(x, y);
+    return length > (shape.innerRange ?? 0) && length <= shape.range && along >= length * Math.cos(shape.angle);
+  }
+
+  function hit(state, target, { x, y, dx, dy, damage, knock, stagger, guarded, reaction, unbalance }) {
+    const damageAfterGuard = Math.round(guarded ? damage * .5 : damage);
+    const applied = target.dummy ? damageAfterGuard : Math.min(damageAfterGuard, target.hp);
+    if (applied === 0) return 0;
+    target.hp -= applied;
+    cancelTreatment(target);
+    if (target.structure) {
+      target.flash = .2;
+      target.shake = { time: state.time, dx, dy };
+      state.effects.push({ type: 'number', x, y, amount: -applied, color: '#ffe3a7', life: .72, duration: .72 });
+      return applied;
+    }
+    if (target.dummy && target.hp <= 0) target.hp = target.maxHp;
+    target.flash = .14;
+    if (!target.dummy && knock !== undefined) {
+      target.knockX = dx * knock * (guarded ? .4 : 1);
+      target.knockY = dy * knock * (guarded ? .4 : 1);
+    }
+    if ((!guarded || unbalance) && stagger > 0) target.stagger = Math.max(target.stagger, stagger);
+    if (reaction && (target.reaction?.kind !== 'stagger' || reaction === 'stagger')) {
+      const duration = reaction === 'stagger' ? target.stagger : REACTION_DURATION[reaction];
+      target.reaction = { kind: reaction, dx, dy, left: duration, duration };
+    }
+    if (target.hp === 0 || target.stagger > 0) {
+      target.action = null;
+      target.combo = null;
+      target.flourish = null;
+      target.dash = 0;
+      target.jump = null;
+      target.moving = false;
+    }
+    state.effects.push({ type: 'number', x: target.x, y: target.y, amount: -applied, color: guarded ? '#a7e6df' : '#ffe3a7', life: .72, duration: .72 });
+    return applied;
+  }
+
+  function impactTargets(state, unit, action, shape, excluded) {
+    const targets = [];
+    const light = action.kind === 'attack' && !shape.heavy && !shape.slam && !shape.finisher;
+    const within = point => contains(shape, action, point.x - action.x, point.y - action.y);
+    for (const target of state.units) {
+      if (target.side === unit.side || target.hp <= 0 || excluded?.has(target.index)) continue;
+      const fortification = state.frontier && target.structure;
+      const point = fortification
+        ? frontier.fortificationContact(action, unit, target, Math.hypot(shape.range, shape.width ?? SWEEP_WIDTH), within)
+        : target;
+      if (!point || (!fortification && (!within(point) || (state.frontier && !frontier.canFight(action, target, unit))))) continue;
+      const x = point.x - action.x;
+      const y = point.y - action.y;
+      const length = Math.hypot(x, y);
+      const flourishBlock = Boolean(target.flourish) && light &&
+        contains(target.profile.flourish, { dx: target.facing }, -x, -y);
+      targets.push({ target, x: point.x, y: point.y, guarded: target.guard > 0,
+        flourishBlock, flourishBreak: Boolean(target.flourish && !light && action.kind !== 'flourish'),
+        dx: length > 0 ? x / length : action.dx, dy: length > 0 ? y / length : action.dy });
+    }
+    return targets;
+  }
+
+  function airHeight(reaction, elapsed) {
+    if (reaction?.lift) {
+      const age = elapsed ?? reaction.duration - reaction.left;
+      const progress = clamp(age / (reaction.flight ?? reaction.duration), 0, 1);
+      return progress < 1 ? reaction.lift * Math.sin(Math.PI * progress) : 0;
+    }
+    if (!reaction?.drop) return 0;
+    const fall = clamp((elapsed ?? reaction.duration - reaction.left) / .13, 0, 1);
+    return reaction.drop * (1 - fall * fall);
+  }
+
+  function jumpHeight(jump) {
+    if (!jump) return 0;
+    const t = clamp(1 - jump.left / jump.duration, 0, 1);
+    if (jump.mounted) {
+      // The horse gathers its legs before takeoff and absorbs the landing before the jump ends.
+      const flight = clamp((t - .10) / (MOUNT_LANDING_PHASE - .10), 0, 1);
+      const height = jump.moveX || jump.moveY ? MOUNT_JUMP_HEIGHT : MOUNT_JUMP_HEIGHT * .88;
+      return height * 4 * flight * (1 - flight);
+    }
+    if (jump.diveHeight !== undefined) return jump.diveHeight * (1 - t * t) + 4 * (jump.diveRise ?? 0) * t * (1 - t);
+    return JUMP_HEIGHT * 4 * t * (1 - t);
+  }
+
+  function aimArrow(unit, target) {
+    const x = target.x - unit.x;
+    const y = target.y - unit.y;
+    const length = Math.hypot(x, y);
+    if (!length) return;
+    unit.facing = Math.sign(x) || unit.facing;
+    Object.assign(unit.action, { dx: x / length, dy: y / length, facing: unit.facing });
+  }
+
+  function arrowRange(unit, direction, range) {
+    const { dx, dy } = direction;
+    const { field, x, y } = unit;
+    if (field.frontier) return frontier.projectileRange(unit, direction, range);
+    if (!field.outline) {
+      const edgeX = dx > 0 ? field.right : field.left;
+      const edgeY = dy > 0 ? field.bottom : field.top;
+      return Math.min(range, dx ? (edgeX - x) / dx : Infinity, dy ? (edgeY - y) / dy : Infinity);
+    }
+    // The ford outline winds around the dry bank. Only count edges the arrow crosses outward.
+    const epsilon = 1e-7;
+    for (let i = 0; i < field.outline.length; i++) {
+      const [ax, ay] = field.outline[i];
+      const [bx, by] = field.outline[(i + 1) % field.outline.length];
+      const ex = bx - ax;
+      const ey = by - ay;
+      const cross = dx * ey - dy * ex;
+      if (cross <= epsilon) continue;
+      const t = ((ax - x) * ey - (ay - y) * ex) / cross;
+      const edge = ((ax - x) * dy - (ay - y) * dx) / cross;
+      if (t >= -epsilon && edge >= -epsilon && edge <= 1 + epsilon) range = Math.min(range, Math.max(0, t));
+    }
+    return range;
+  }
+
+  function looseArrow(state, unit, action, shape) {
+    const { x, y } = unit;
+    const { dx, dy } = action;
+    const target = state.units[action.target];
+    const origin = target?.hp > 0 ? Math.min(ARROW_ORIGIN, distance(unit, target) * .9) : ARROW_ORIGIN;
+    if (shape.range > origin) {
+      state.arrows.push({ source: unit.index, kind: action.kind, attackStage: action.attackStage, shape,
+        x: x + dx * origin, y: y + dy * origin, dx, dy, remaining: shape.range - origin });
+    }
+    state.effects.push({ type: 'cue', cue: 'arrow', id: ++state.cueId, source: unit.index,
+      kind: action.kind, x, y, life: .15, duration: .15 });
+  }
+
+  function advanceArrows(state, dt, releases) {
+    state.arrows = state.arrows.filter(arrow => {
+      const { source, shape, x, y, dx, dy } = arrow;
+      const unit = state.units[source];
+      const travel = Math.min(arrow.remaining, shape.speed * dt);
+      const flight = travel / (shape.speed * dt);
+      let first = null;
+      let firstFraction = Infinity;
+      for (const target of state.units) {
+        if (target.hp <= 0 || target.side === unit.side || target.structure) continue;
+        const previous = state.arrowPositions[target.index] ?? target;
+        const rx = previous.x - x;
+        const ry = previous.y - y;
+        const mx = (target.x - previous.x) * flight;
+        const my = (target.y - previous.y) * flight;
+        const gap = rx * dx + ry * dy;
+        const closing = travel - (mx * dx + my * dy);
+        if (gap < 0 || gap > closing) continue;
+        // Check the target at the moment it crosses the arrow, rather than at either frame endpoint.
+        const fraction = closing > 0 ? gap / closing : 0;
+        const cross = (ry + my * fraction) * dx - (rx + mx * fraction) * dy;
+        if (fraction >= firstFraction || Math.abs(cross) > shape.width) continue;
+        if (state.frontier && !frontier.canFight({ x: x + dx * travel * fraction, y: y + dy * travel * fraction },
+          { x: previous.x + mx * fraction, y: previous.y + my * fraction }, unit)) continue;
+        first = target;
+        firstFraction = fraction;
+      }
+      if (first) {
+        releases.push({ unit, action: { ...arrow, x: first.x, y: first.y }, shape,
+          targets: [{ target: first, x: first.x, y: first.y, dx, dy, guarded: first.guard > 0 }] });
+        return false;
+      }
+      arrow.x += travel * dx;
+      arrow.y += travel * dy;
+      arrow.remaining -= travel;
+      return arrow.remaining > 0;
+    });
+  }
+
+  function resolveReadyActions(state, dt) {
+    // Take all contacts before moving or damaging anyone so mirrored attacks can trade on the same frame.
+    const releases = [];
+    if (state.arrows?.length) advanceArrows(state, dt, releases);
+    for (const effect of state.effects) {
+      if (effect.type !== 'impact' || !effect.shape.wave || effect.waveReleased ||
+          effect.duration - effect.life < effect.shape.waveDelay) continue;
+      const unit = state.units[effect.source];
+      const shape = effect.shape.wave;
+      const excluded = new Set(effect.contacts.map(contact => contact.target));
+      releases.push({ unit, action: effect, shape, targets: impactTargets(state, unit, effect, shape, excluded) });
+      effect.waveReleased = true;
+    }
+    for (const unit of state.units) {
+      if (unit.flourish) {
+        const shape = unit.profile.flourish;
+        const previousBeat = Math.floor(unit.flourish.phase);
+        unit.flourish.phase += dt / shape.period;
+        if (Math.floor(unit.flourish.phase) > previousBeat) {
+          const action = { kind: 'flourish', x: unit.x, y: unit.y, dx: unit.facing, dy: 0 };
+          const targets = impactTargets(state, unit, action, shape);
+          if (targets.length) releases.push({ unit, action, shape, targets });
+        }
+      }
+      const action = unit.action;
+      if (unit.hp <= 0 || !action || action.hit) continue;
+      if (action.target !== undefined) {
+        const locked = state.units[action.target];
+        const target = locked.hp > 0 ? locked : nearest(state, unit);
+        if (target) {
+          action.target = target.index;
+          aimArrow(unit, target);
+        }
+      }
+      if (action.left > 0) continue;
+      const shape = area(unit);
+      if (shape.type === 'arrow') {
+        looseArrow(state, unit, action, shape);
+        action.hit = true;
+        action.left += action.recovery;
+        continue;
+      }
+      const targets = impactTargets(state, unit, action, shape);
+      releases.push({ unit, action, shape, targets });
+      action.hit = true;
+      const whiff = action.kind === 'skill' && !shape.wave && targets.length === 0;
+      action.left += action.recovery + (whiff ? .18 : 0);
+      if (action.attackStage > 0 && action.attackStage < attackList(unit).length) {
+        unit.combo = { stage: action.attackStage + 1, left: action.left + COMBO_WINDOW,
+          ...(action.mounted ? { mounted: true } : {}) };
+      }
+    }
+    if (state.arrows?.length) state.arrowPositions = state.units.map(({ x, y }) => ({ x, y }));
+    for (const { unit, shape } of releases) {
+      if (shape.type === 'lunge') move(unit, shape.endX - unit.x, shape.endY - unit.y);
+    }
+    for (const { unit, action, shape, targets } of releases) {
+      const contacts = [];
+      const damage = shape.damage ?? unit.profile.damage;
+      const flourishing = action.kind === 'flourish';
+      const knock = flourishing ? undefined : shape.knock ?? 115;
+      for (const contact of targets) {
+        const { target, x, y, dx, dy, guarded, flourishBlock, flourishBreak } = contact;
+        if (flourishBlock) {
+          contacts.push({ target: target.index, x, y, dx, dy, amount: 0, guarded: true, flourishBlock });
+          continue;
+        }
+        const braced = target.profile.role === 'commander' && action.kind === 'attack' &&
+          (target.action?.attackStage || target.action?.aerial || target.action?.kind === 'skill');
+        const unbalance = guarded && shape.type === 'commander_sweep';
+        const stagger = flourishBreak ? Math.max(.34, shape.stagger ?? 0) : braced ? 0 : unbalance ? .47 : shape.stagger ?? 0;
+        const reaction = flourishing ? null : guarded && !unbalance ? 'guard' : stagger > 0 ? 'stagger' : 'recoil';
+        const drop = shape.slam && !guarded ? airHeight(target.reaction) : 0;
+        const arrowScale = shape.type === 'arrow' ? target.profile.arrowDamageScale ?? 1 : 1;
+        const amount = hit(state, target, { x, y, dx, dy, damage: damage * arrowScale,
+          knock: braced ? 0 : knock, stagger, guarded, reaction, unbalance });
+        if (amount <= 0) continue;
+        if (shape.lift && (!guarded || unbalance) && !target.dummy && target.reaction) {
+          target.reaction.lift = shape.lift * (unbalance ? .55 : 1);
+          target.reaction.flight = unbalance ? .43 : shape.flight;
+          if (shape.wave) target.reaction.tumble = true;
+        }
+        if (drop > 0) target.reaction.drop = drop;
+        contacts.push({ target: target.index, x, y, dx, dy, amount, guarded, reaction });
+      }
+      const duration = shape.wave ? .57 : action.kind === 'skill' ? .46 : action.attackStage >= 3 || action.aerial ? .30 : .24;
+      state.effects.push({ type: 'impact', id: ++state.impactId, source: unit.index, kind: action.kind,
+        weapon: unit.profile.weapon, attackStage: action.attackStage,
+        hits: contacts.length, contacts,
+        shape, x: action.x, y: action.y, dx: action.dx, dy: action.dy, life: duration, duration });
+    }
+  }
+
+  function tick(unit, dt, depthInput) {
+    if (!unit.action) unit.aiPause = decay(unit.aiPause, dt);
+    for (const timer of ['attackCooldown', 'skillCooldown', 'dashCooldown', 'guard', 'stagger', 'flash']) {
+      unit[timer] = decay(unit[timer], dt);
+    }
+    if (unit.reaction) {
+      unit.reaction.left -= dt;
+      if (unit.reaction.left <= 0) unit.reaction = null;
+    }
+    if (unit.combo) {
+      unit.combo.left -= dt;
+      if (unit.combo.left <= 0) unit.combo = null;
+    }
+    if (unit.jump) {
+      const jump = unit.jump;
+      if (jump.mounted) {
+        walk(unit, jump.moveX, jump.moveY, unit.profile.speed * MOUNT_SPEED_SCALE, Math.min(dt, jump.left));
+      } else if (jump.diveHeight !== undefined && (jump.vx || jump.vy)) {
+        const start = 1 - jump.left / jump.duration;
+        const end = Math.min(1, start + dt / jump.duration);
+        // Integrate the carried velocity as it eases to zero on contact.
+        const travel = jump.duration * (end - start - (end ** 4 - start ** 4) / 4);
+        move(unit, jump.vx * travel, jump.vy * travel);
+      }
+      jump.left -= dt;
+      if (jump.left <= 0) unit.jump = null;
+    }
+    move(unit, unit.knockX * dt, unit.knockY * dt);
+    unit.knockX *= Math.exp(-dt * 10);
+    unit.knockY *= Math.exp(-dt * 10);
+    const action = unit.action;
+    if (!action) return;
+    // When recovery ends this frame, normal movement will run in decide.
+    if (depthInput && action.attackStage && !action.mounted && unit.stagger <= 0 && (!action.hit || action.left > dt)) {
+      stepDuringAttack(unit, depthInput, dt);
+    }
+    if (!action.hit) {
+      const shape = actionShape(unit);
+      const advance = shape.advance;
+      if (advance) {
+        // Transfer weight during the swing instead of teleporting on contact.
+        const stride = t => {
+          const start = shape.advanceStart ?? .20;
+          const p = clamp((1 - t / action.windup - start) / (1 - start), 0, 1);
+          return p * p * (3 - 2 * p);
+        };
+        const distance = advance * (stride(action.left - dt) - stride(action.left));
+        moveAcross(unit, action.dx * distance);
+      }
+    }
+    action.left -= dt;
+    if (action.hit && action.left <= 0) unit.action = null;
+  }
+
+  function walk(unit, dx, dy, speed, dt) {
+    const length = Math.hypot(dx, dy);
+    if (!length) return;
+    if (!unit.flourish) face(unit, dx, dy);
+    const step = speed * dt / Math.max(1, length);
+    move(unit, dx * step, dy * step);
+    unit.moving = true;
+  }
+
+  function ride(unit, input, dt) {
+    if (unit.hp <= 0 || unit.stagger > 0) return;
+    let x = input.x || 0;
+    if (x && Math.sign(x) !== unit.facing) {
+      if (unit.action?.mounted) x = 0;
+      else if (unit.combo?.mounted) unit.combo = null;
+    }
+    walk(unit, x, input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt);
+  }
+
+  function circleTarget(unit, direction, range, dt) {
+    // Mirror the lateral path with the formation, even when a fighter circles past its target.
+    const mirror = unit.side === 'ally' ? 1 : -1;
+    const tangentX = -direction.y * mirror;
+    const tangentY = direction.x * mirror;
+    const room = side => {
+      const { x, y } = nextGroundPoint(unit, unit.x + tangentX * side * 18, unit.y + tangentY * side * 18);
+      return Math.hypot(x - unit.x, y - unit.y);
+    };
+    const forwardRoom = room(unit.circleSide);
+    if (forwardRoom < 11 && room(-unit.circleSide) > forwardRoom + 2) unit.circleSide *= -1;
+
+    const retreat = range < unit.profile.reach * .80 ? .55 : .08;
+    const speed = unit.profile.speed * .46;
+    const dx = tangentX * unit.circleSide - retreat * direction.x;
+    const dy = tangentY * unit.circleSide - retreat * direction.y;
+    const stride = speed * dt / Math.max(1, Math.hypot(dx, dy));
+    const { x, y } = unit;
+    move(unit, dx * stride, dy * stride);
+    unit.moving = unit.x !== x || unit.y !== y;
+    face(unit, direction.x, direction.y);
+  }
+
+  function decide(state, unit, input, dt, positions) {
+    if (unit.captureSalute && (unit.action || unit.reaction || unit.stagger > 0 || unit.guard > 0 || unit.dash > 0 ||
+        state.time >= unit.captureSalute.until || unit === player(state))) unit.captureSalute = null;
+    if (unit.dummy || unit.structure || unit.hp <= 0 || unit.action || unit.stagger > 0) return;
+    if (unit.dash > 0) {
+      const duration = Math.min(dt, unit.dash);
+      move(unit, unit.dx * DASH_SPEED * duration, unit.dy * DASH_SPEED * duration);
+      unit.dash -= duration;
+      unit.moving = true;
+      return;
+    }
+    if (unit === player(state) && !input.auto) {
+      if (state.frontier) unit.guardPost = null;
+      const x = input.x || 0;
+      const y = input.y || 0;
+      if (isMounted(state, unit)) {
+        if (input.attack) startAction(state, unit, 'attack', input);
+        return;
+      }
+      if (unit.flourish) {
+        walk(unit, x, y, unit.profile.speed * unit.profile.flourish.moveScale, dt);
+        return;
+      }
+      if (unit.jump) {
+        unit.jump.moveX = x;
+        unit.jump.moveY = y;
+      }
+      const moveScale = unit.jump ? JUMP_MOVE_SCALE : unit.medicine?.bandageLeft > 0 ? BANDAGE_MOVE_SCALE : 1;
+      walk(unit, x, y, unit.profile.speed * moveScale, dt);
+      if (input.attack && !unit.jump) startAction(state, unit, 'attack', input);
+      return;
+    }
+    if (unit.jump) return;
+    const marchingArcher = unit.marchToPass && unit.profile.weapon === 'bow';
+    const target = marchingArcher ? null : nearest(state, unit, positions);
+    if (unit.combo && (unit.profile.role === 'warrior' || unit.profile.role === 'tank')) {
+      const x = target ? positions[target.index].x - unit.x : 0;
+      if (startAction(state, unit, 'attack', { x })) return;
+    }
+    if (unit.captureSalute) {
+      if (!target) {
+        if (unit.captureSalute.until - state.time <= .16) face(unit, unit.captureSalute.facing, 0);
+        return;
+      }
+      unit.captureSalute = null;
+    }
+    if (!target) {
+      if (state.frontier) {
+        const goal = frontier.objective(state, unit);
+        const x = goal.x - unit.x;
+        const y = goal.y - unit.y;
+        if (Math.hypot(x, y) > 7) walk(unit, x, y, unit.profile.speed * .73, dt);
+      }
+      return;
+    }
+    const x = positions[target.index].x - unit.x;
+    const y = positions[target.index].y - unit.y;
+    const range = Math.hypot(x, y);
+    const direction = { x: x / (range || 1), y: y / (range || 1) };
+    if (unit.aiPause > 0) {
+      circleTarget(unit, direction, range, dt);
+      return;
+    }
+    const aim = { dx: Math.sign(x) || unit.facing };
+    const attack = unit.profile.attacks[(unit.combo?.stage ?? 1) - 1].shape;
+    const skill = unit.profile.skill;
+    if (range <= skill.range * .84 && contains(skill, aim, x, y) &&
+        startAction(state, unit, 'skill', { x: aim.dx })) return;
+    if (range <= attack.range * .89 && (attack.autoAim || contains(attack, aim, x, y))) {
+      startAction(state, unit, 'attack', { x: aim.dx });
+      return;
+    }
+    // If a target is directly to the side, make room on the horizontal axis while lining up.
+    const horizontalGap = Math.abs(x);
+    let alignX = x;
+    if (horizontalGap < BODY_GAP) {
+      const gap = BODY_GAP + 4;
+      let room;
+      if (state.frontier) {
+        const sideStep = frontier.travel(unit, unit.x - aim.dx * (gap + 1), unit.y, false);
+        room = Math.abs(sideStep.x - unit.x);
+      } else {
+        const span = fieldSpan(unit.field, unit.y);
+        room = aim.dx > 0 ? unit.x - span.left : span.right - unit.x;
+      }
+      alignX = (room >= gap ? -aim.dx : aim.dx) * (gap - horizontalGap);
+    }
+    walk(unit, alignX, y, unit.profile.speed * .73, dt);
+  }
+
+  function separate(units) {
+    for (let first = 0; first < units.length - 1; first++) {
+      const a = units[first];
+      if (a.hp <= 0 || a.structure) continue;
+      for (let second = first + 1; second < units.length; second++) {
+        const b = units[second];
+        if (b.hp <= 0 || b.structure) continue;
+        const x = b.x - a.x;
+        const y = b.y - a.y;
+        const range = Math.hypot(x, y);
+        if (range >= BODY_GAP) continue;
+        const push = (BODY_GAP - range) * (a.dummy || b.dummy ? 1 : .5);
+        const dx = range > .001 ? x / range * push : push;
+        const dy = range > .001 ? y / range * push : 0;
+        move(a, -dx, -dy);
+        move(b, dx, dy);
+      }
+    }
+  }
+
+  function step(state, dt, input = {}) {
+    if (state.phase !== 'fighting') return;
+    dt = clamp(dt, 0, .05);
+    if (!dt) return;
+    if (state.aiDuel) input = { auto: true };
+    state.time += dt;
+    const flourishHeld = !input.auto && input.flourish;
+    if (!flourishHeld) setFlourish(state, false);
+    if (!input.auto) turn(state, input.x);
+    for (const effect of state.effects) effect.life -= dt;
+    state.effects = state.effects.filter(effect => effect.life > 0);
+    const controlled = player(state);
+    const rideTime = controlled.jump?.mounted ? Math.max(0, dt - controlled.jump.left) : dt;
+    const depthInput = !input.auto && controlled.profile.role === 'commander' ? Math.sign(input.y || 0) : 0;
+    for (const unit of state.units) {
+      unit.moving = false;
+      if (unit.hp > 0) tick(unit, dt, unit === controlled ? depthInput : 0);
+    }
+    if (rideTime > 0 && !input.auto && isMounted(state, controlled)) ride(controlled, input, rideTime);
+    if (flourishHeld) setFlourish(state, true);
+    resolveReadyActions(state, dt);
+    const allies = count(state, 'ally');
+    const enemies = count(state, 'enemy');
+    if (state.frontier) {
+      const winner = frontier.tick(state, dt);
+      const horse = state.frontier.horse;
+      const rider = state.units[horse.rider];
+      if (rider?.hp === 0) parkHorse(horse, rider);
+      if (winner !== undefined) {
+        state.winner = winner;
+        state.phase = !state.winner ? 'draw' : state.winner === 'ally' ? 'victory' : 'defeat';
+      }
+    } else if (!state.raid && enemies === 0) state.phase = allies === 0 ? 'draw' : 'victory';
+    else if (allies === 0) state.phase = 'defeat';
+    if (state.phase !== 'fighting') {
+      clearInput(state);
+      if (state.arrows) state.arrows.length = 0;
+      cancelTreatment(player(state));
+      return;
+    }
+    if (state.frontier) for (const { side } of state.arena.camps) reinforce(state, side, true);
+    if (player(state).hp === 0 && (allies > 0 || state.frontier)) {
+      select(state, state.units.findIndex(unit => unit.side === 'ally' && unit.hp > 0 && !unit.structure));
+    }
+    const buffered = state.buffered;
+    if (buffered) {
+      const unit = player(state);
+      if (input.auto || buffered.until < state.time || buffered.index !== unit.index || unit.stagger > 0) {
+        clearInput(state);
+      } else if (!unit.action && !unit.dash) {
+        clearInput(state);
+        startAction(state, unit, buffered.kind, buffered.kind === 'dash' ? buffered : input);
+      }
+    }
+    const positions = state.units.map(({ x, y }) => ({ x, y }));
+    for (const unit of state.units) decide(state, unit, input, dt, positions);
+    separate(state.units);
+    if (state.raid) advanceRaid(state, enemies);
+    if (state.phase === 'fighting') stepMedicine(state, player(state), dt, input.auto);
+    else cancelTreatment(player(state));
+  }
+
+  const api = { WIDTH, HEIGHT, FIELD, DASH_COOLDOWN, create, begin, select, player, count, area, airHeight, jumpHeight,
+    BANDAGE_TIME, CAMP_TREATMENT_DELAY, canBandage, bandage, act, turn, setFlourish, clearInput,
+    reinforce, isMounted, canMount, toggleMount, step };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else globalThis.CommanderSkirmish = api;
+})();

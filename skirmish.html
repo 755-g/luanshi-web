@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171613">
+  <title>乱世先锋：2v2 武将战</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="game-shell skirmish-shell" aria-label="乱世先锋 2v2 武将战">
+    <header class="topbar">
+      <div class="brand"><span class="seal" aria-hidden="true">先锋</span><div><strong>乱世先锋</strong><small id="skirmish-mode">2v2 武将战</small></div></div>
+      <div class="army-readout" id="skirmish-armies"><span class="jade-dot"></span><span id="skirmish-ally-name">青玉军</span><b id="skirmish-allies">2</b><i>VS</i><b id="skirmish-enemies">2</b><span id="skirmish-enemy-name">赤旗军</span><span class="red-dot"></span></div>
+      <div class="army-readout frontier-armies" id="frontier-armies" aria-label="四方存活兵力和军粮" hidden>
+        <span class="frontier-faction">青玉军 <b id="frontier-ally">18</b><small id="frontier-ally-grain">粮 12</small></span>
+        <span class="frontier-faction">赤旗军 <b id="frontier-enemy">18</b><small id="frontier-enemy-grain">粮 12</small></span>
+        <span class="frontier-faction">玄甲军 <b id="frontier-third">18</b><small id="frontier-third-grain">粮 12</small></span>
+        <span class="frontier-faction">金戈军 <b id="frontier-fourth">18</b><small id="frontier-fourth-grain">粮 12</small></span>
+      </div>
+      <div class="mode-actions">
+        <details class="game-menu">
+          <summary>玩法菜单</summary>
+          <nav class="game-menu-panel" aria-label="玩法导航"></nav>
+        </details>
+        <button class="sound-toggle" id="skirmish-sound" type="button" aria-label="战斗音效" aria-pressed="true">♫ <span>音效开</span></button>
+      </div>
+    </header>
+    <div class="skirmish-rosters">
+      <div class="skirmish-team" id="skirmish-ally-team" aria-label="青玉军武将，可切换操控"></div>
+      <div class="skirmish-team enemy-team" id="skirmish-enemy-team" aria-label="赤旗军武将"></div>
+    </div>
+    <section class="battlefield skirmish-field" aria-label="横版武将战场">
+      <canvas id="battle-canvas" aria-label="WASD 或方向键移动，J 普攻，K 技能，左 Shift 闪避，数字 1 或 2 切换武将"></canvas>
+      <div class="canvas-vignette"></div>
+      <div class="frontier-tools" id="frontier-tools" hidden>
+        <button id="frontier-map-toggle" type="button" aria-pressed="false">全图 <kbd>M</kbd></button>
+        <button id="frontier-recruit" type="button">征兵 <kbd>R</kbd></button>
+      </div>
+      <div class="field-topline"><span><i></i><span id="skirmish-location">落日原 · 武将演武</span></span><span class="skirmish-objective" id="skirmish-objective" aria-live="polite" hidden></span><span id="skirmish-clock">列阵待发</span></div>
+      <div class="skirmish-ready" id="skirmish-ready">
+        <h1 id="skirmish-title">2v2 武将战</h1>
+        <p id="skirmish-description">点青方武将卡或按 1 / 2 切换操控</p>
+        <div class="training-loadout">
+          <label>战场<select id="skirmish-arena"><option value="plain">落日原</option><option value="ford">苇渡滩</option></select></label>
+          <label hidden>我方<select id="training-player"><option value="spear">长枪</option><option value="shield">刀盾</option></select></label>
+          <label hidden>对手<select id="training-opponent"><option value="shield">刀盾</option><option value="spear">长枪</option></select></label>
+        </div>
+        <div class="skirmish-ready-actions">
+          <button id="skirmish-start" type="button">开战 <kbd>Space</kbd></button>
+          <button id="skirmish-ai-start" type="button" hidden>AI 对练</button>
+        </div>
+      </div>
+      <div class="result-overlay skirmish-result" id="skirmish-result" hidden>
+        <strong id="skirmish-result-title" role="status"></strong>
+        <button id="skirmish-retry" type="button">再战一局 <kbd>Space</kbd></button>
+      </div>
+    </section>
+    <footer class="command-deck skirmish-deck">
+      <div class="skirmish-control-info">
+        <b id="skirmish-selected"></b>
+        <span><kbd>WASD</kbd> / <kbd>方向键</kbd> 移动 <span id="skirmish-mount-hint" hidden><kbd>E</kbd> <span>上下马</span></span></span>
+        <span id="skirmish-jump-hint" hidden><kbd>Space</kbd> 跳跃 · 空中 <kbd>J</kbd> 下劈</span>
+        <span id="skirmish-horse-jump-hint" hidden><kbd>Space</kbd> 骑马跳跃</span>
+        <span id="skirmish-flourish-hint" hidden><kbd>L</kbd> 长按摇枪花</span>
+      </div>
+      <div class="command-actions">
+        <button class="command-button" id="skirmish-attack" type="button"><kbd>J</kbd><span><b>普攻</b><small>按住 J 或补按接招</small></span><output></output></button>
+        <button class="command-button skirmish-skill" id="skirmish-skill" type="button"><kbd>K</kbd><span><b></b><small></small></span><output></output></button>
+        <button class="command-button" id="skirmish-dash" type="button"><kbd>左 Shift</kbd><span><b>闪避</b><small>快速位移</small></span><output></output></button>
+        <button class="command-button skirmish-medicine" id="skirmish-medicine" type="button" hidden><kbd>H</kbd><span><b>伤药</b><small>包扎恢复 25% 生命</small></span><output></output></button>
+      </div>
+      <button class="restart-icon" id="skirmish-restart" type="button" title="重新列阵" aria-label="重新列阵">↻</button>
+    </footer>
+  </main>
+  <script src="./skirmish-frontier.js"></script>
+  <script src="./skirmish-mounted-combo.js"></script>
+  <script src="./skirmish-rules.js"></script>
+  <script src="./skirmish-rig.js"></script>
+  <script src="./skirmish-spearman.js"></script>
+  <script src="./skirmish-shieldman.js"></script>
+  <script src="./skirmish-archer.js"></script>
+  <script src="./skirmish-commander.js"></script>
+  <script src="./skirmish-horse.js"></script>
+  <script src="./skirmish-scene.js"></script>
+  <script src="./game-menu.js"></script>
+</body>
+</html>

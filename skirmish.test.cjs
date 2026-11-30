@@ -1,0 +1,2875 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { createContext, runInContext } = require('node:vm');
+const Battle = require('./skirmish-rules.js');
+const Frontier = require('./skirmish-frontier.js');
+
+function step(state, seconds, input = {}) {
+  for (let i = 0; i < Math.ceil(seconds * 60); i++) Battle.step(state, 1 / 60, input);
+}
+
+function place(sourceIndex, targets = []) {
+  const state = Battle.create();
+  Battle.begin(state);
+  for (const unit of state.units) {
+    unit.x = unit.side === 'ally' ? 200 : 1240;
+    unit.y = 350 + unit.index % 2 * 100;
+    unit.action = { hit: true, left: 100 };
+  }
+  const source = state.units[sourceIndex];
+  Battle.select(state, sourceIndex);
+  source.x = 680;
+  source.y = 410;
+  source.action = null;
+  for (const [index, x, y] of targets) {
+    state.units[index].x = source.x + x;
+    state.units[index].y = source.y + y;
+  }
+  return { state, source };
+}
+
+function impacts(state) {
+  return state.effects.filter(effect => effect.type === 'impact');
+}
+
+function onDrySand(unit, outline) {
+  return outline.every(([ax, ay], i) => {
+    const [bx, by] = outline[(i + 1) % outline.length];
+    return (bx - ax) * (unit.y - ay) - (by - ay) * (unit.x - ax) >= -1e-6;
+  });
+}
+
+test('雁回关 deploys four armies that trade damage, reinforce, and finish the battle', () => {
+  const state = Battle.create({ mode: 'frontier', random: () => .72 });
+  assert.deepEqual(state.arena.camps.map(({ side }) => Battle.count(state, side)), [18, 18, 18, 18]);
+  assert.deepEqual([state.arena.width, state.arena.height], [10140, 4420]);
+  assert.equal(Battle.player(state).profile.role, 'commander');
+  for (const gate of state.frontier.gates) assert.deepEqual([gate.hp, gate.maxHp], [11000, 11000]);
+  for (const { x, y } of state.units) assert.deepEqual(Frontier.boundaryPoint(x, y), { x, y });
+
+  Battle.begin(state);
+  const attacks = new Set();
+  let lastImpact = 0;
+  for (let i = 0; i < Frontier.TIME_LIMIT * 60 && state.phase === 'fighting'; i++) {
+    Battle.step(state, 1 / 60, { auto: true });
+    for (const effect of impacts(state)) {
+      if (effect.id <= lastImpact) continue;
+      lastImpact = effect.id;
+      const source = state.units[effect.source];
+      for (const contact of effect.contacts) {
+        const target = state.units[contact.target];
+        assert.notEqual(source.side, target.side);
+        if (contact.amount > 0) attacks.add(`${source.side}/${target.side}`);
+      }
+    }
+  }
+  assert.ok(attacks.has('enemy/third'));
+  assert.ok(attacks.has('third/enemy'));
+  assert.ok([...attacks].some(pair => pair.startsWith('ally/')));
+  assert.ok([...attacks].some(pair => pair.startsWith('fourth/')));
+  assert.notEqual(state.phase, 'fighting');
+  const gates = Object.values(state.frontier.armies).map(army => state.units[army.gate]);
+  gates.sort((a, b) => b.hp - a.hp);
+  if (gates[1].hp > 0) assert.ok(Math.abs(state.time - Frontier.TIME_LIMIT) < 1 / 60);
+  assert.equal(state.winner, gates[0].hp === gates[1].hp ? null : gates[0].side);
+  assert.ok(Object.values(state.frontier.armies).every(army => army.waves > 0));
+});
+
+function freezeFrontier() {
+  const state = Battle.create({ mode: 'frontier' });
+  Battle.begin(state);
+  for (const unit of state.units) unit.action = { hit: true, left: 120 };
+  for (const army of Object.values(state.frontier.armies)) army.recruitAt = Infinity;
+  return state;
+}
+
+test('all four armies start with four archers and can recruit more', () => {
+  const state = freezeFrontier();
+  for (const { side } of state.arena.camps) {
+    const archers = () => state.units.filter(unit => unit.side === side && unit.hp > 0 && unit.profile.weapon === 'bow');
+    const opening = archers();
+    assert.equal(opening.length, 4);
+    assert.ok(opening.every(unit => unit.maxHp === 210));
+    opening[0].hp = 0;
+    assert.ok(Battle.reinforce(state, side));
+    assert.ok(archers().some(unit => !opening.includes(unit)));
+    assert.equal(Battle.count(state, side), 20);
+  }
+});
+
+test('frontier arrows spare allies and apply the same infantry matchup damage as a duel', () => {
+  for (const [kind, weapon, damage, guard = 0] of [['attack', 'spear', 77], ['skill', 'spear', 168],
+    ['attack', 'shield', 51], ['skill', 'shield', 112], ['attack', 'shield', 26, 1.45], ['skill', 'shield', 56, 1.45]]) {
+    const state = freezeFrontier();
+    const keep = state.frontier.points[0];
+    const archer = state.units.find(unit => unit.side === 'ally' && unit.profile.weapon === 'bow');
+    const ally = state.units.find(unit => unit.side === 'ally' && unit.profile.weapon === 'shield');
+    const target = state.units.find(unit => unit.side === 'third' && unit.profile.weapon === weapon);
+    const farther = state.units.find(unit => unit.side === 'enemy' && unit.profile.weapon === 'spear');
+    Object.assign(archer, { x: keep.x - 230, y: keep.y, action: null, skillCooldown: 0 });
+    Object.assign(ally, { x: archer.x + 100, y: archer.y });
+    Object.assign(target, { x: archer.x + 225, y: archer.y, guard });
+    Object.assign(farther, { x: archer.x + 360, y: archer.y });
+    assert.ok(Battle.select(state, archer.index));
+    assert.ok(Battle.act(state, kind, { x: 1 }));
+    step(state, kind === 'attack' ? .70 : .88);
+    assert.equal(ally.hp, ally.maxHp);
+    assert.equal(target.hp, target.maxHp - damage);
+    assert.equal(farther.hp, farther.maxHp);
+    assert.deepEqual(impacts(state).at(-1).contacts.map(contact => contact.target), [target.index]);
+  }
+});
+
+test('frontier boulders and enemy stockades stop arrows before they reach sheltered troops', () => {
+  const state = freezeFrontier();
+  const archer = state.units.find(unit => unit.side === 'ally' && unit.profile.weapon === 'bow');
+  const target = state.units.find(unit => unit.side === 'enemy' && unit.profile.weapon === 'spear');
+  const rock = state.arena.obstacles.find(obstacle => obstacle.type === 'boulder');
+  const gate = state.units[state.frontier.armies.enemy.gate];
+  assert.ok(Battle.select(state, archer.index));
+  for (const cover of [{ x: rock.x, y: rock.footprint.y }, gate]) {
+    Object.assign(archer, { x: cover.x - 140, y: cover.y, action: null, skillCooldown: 0 });
+    Object.assign(target, { x: cover.x + 140, y: cover.y });
+    assert.ok(Battle.act(state, 'skill', { x: 1 }));
+    step(state, .70);
+    const [arrow] = state.arrows;
+    assert.ok(arrow && arrow.x + arrow.remaining < cover.x);
+    step(state, .55);
+    assert.equal(state.arrows.length, 0);
+    assert.equal(target.hp, target.maxHp);
+  }
+});
+
+test('every frontier army renders spear, shield, and archer rigs in its own colors', () => {
+  class TestImage {
+    naturalWidth = 768;
+    naturalHeight = 512;
+
+    addEventListener(event, callback) {
+      if (event === 'load') this.load = callback;
+    }
+
+    set src(url) {
+      if (url.endsWith('/archer-atlas.png')) {
+        this.naturalWidth = 1536;
+        this.naturalHeight = 1024;
+      }
+      this.load?.();
+    }
+  }
+  const document = {
+    createElement(tag) {
+      assert.equal(tag, 'canvas');
+      const layer = {
+        getContext: () => ({
+          set filter(value) { layer.tone = value; },
+          drawImage() {},
+        }),
+      };
+      return layer;
+    },
+  };
+  const scene = createContext({ Image: TestImage, document });
+  for (const file of ['skirmish-rig.js', 'skirmish-spearman.js', 'skirmish-shieldman.js', 'skirmish-archer.js']) {
+    runInContext(readFileSync(join(__dirname, file), 'utf8'), scene, { filename: file });
+  }
+  const drawnTones = new Set();
+  const gradient = { addColorStop() {} };
+  const ctx = {
+    ...Object.fromEntries(['save', 'restore', 'translate', 'rotate', 'scale', 'beginPath',
+      'moveTo', 'lineTo', 'closePath', 'stroke', 'clip', 'quadraticCurveTo', 'bezierCurveTo'].map(method => [method, () => {}])),
+    set filter(value) { assert.fail(`Infantry applied a live filter: ${value}`); },
+    createLinearGradient() { return gradient; },
+    drawImage(source) { drawnTones.add(source.tone); },
+    fill() { if (this.fillStyle !== gradient) assert.match(this.fillStyle, /^#[\da-f]{6}$/i); },
+  };
+  const stance = { hipX: 0, hipY: -41, tilt: 0, rearAnkle: { x: -12, y: -8 }, frontAnkle: { x: 12, y: -8 }, wind: 0 };
+  const grip = { x: 16, y: -48, angle: -.20, tip: 82, spacing: 43, open: 0 };
+  const { SkirmishSpearman: spear, SkirmishShieldman: shield, SkirmishArcher: bow } = scene;
+  const bowStance = { elapsed: 0, gait: 0, recoil: { step: 0, drop: 0, lean: 0 } };
+  bow.load();
+  assert.ok(spear.ready && shield.ready);
+  for (const { side } of Frontier.arena.camps) {
+    spear.drawWeapon(ctx, grip, side);
+    assert.ok(Number.isFinite(spear.draw(ctx, side, stance, grip)), side);
+    assert.ok(Number.isFinite(spear.draw(ctx, side, { ...stance, flash: true }, grip)), side);
+    assert.ok(Number.isFinite(shield.draw(ctx, side, stance, grip, grip)), side);
+    assert.ok(Number.isFinite(shield.draw(ctx, side, { ...stance, flash: true }, grip, grip)), side);
+    assert.ok(Number.isFinite(shield.draw(ctx, side, { ...stance, guarded: true }, grip, grip)), side);
+    assert.ok(Number.isFinite(shield.draw(ctx, side, { ...stance, guarded: true, blocked: true, flash: true }, grip, grip)), side);
+    assert.ok(Number.isFinite(bow.draw(ctx, side, bowStance)), side);
+    assert.ok(Number.isFinite(bow.draw(ctx, side, { ...bowStance, flash: true,
+      action: { kind: 'skill', hit: false, left: .04, windup: .69 } })), side);
+  }
+  for (const brightness of [.73, 1.16, 1.42, 1.48, 1.85]) {
+    assert.ok(drawnTones.has(`brightness(${brightness})`));
+  }
+});
+
+test('each relief squad marches through both home road posts before reaching the pass', () => {
+  const arrivals = Frontier.arena.camps.map(({ side, supplyPost, forwardPost }) => {
+    const state = freezeFrontier();
+    const soldier = state.units.find(unit => unit.side === side && unit.post === 0);
+    const route = [supplyPost, forwardPost, 0];
+    const visited = [];
+    // Measure march time without stopping to salute either home capture.
+    for (const index of [supplyPost, forwardPost]) state.frontier.points[index].owner = side;
+    soldier.action = null;
+    for (let frame = 0; frame < 26 * 60; frame++) {
+      Battle.step(state, 1 / 60);
+      for (const index of route) {
+        if (!visited.includes(index) && Frontier.inPost(state.frontier.points[index], soldier)) visited.push(index);
+      }
+      if (visited.includes(0)) {
+        assert.deepEqual(visited, route, side);
+        return state.time;
+      }
+    }
+    assert.fail(`${side} did not reach the pass`);
+  });
+  assert.ok(Math.max(...arrivals) - Math.min(...arrivals) < .8, arrivals.join(', '));
+});
+
+test('relief and assault troops march past both occupied home posts before the opening battle starts', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const opening = state.units.slice();
+  Battle.begin(state);
+  step(state, 16);
+  assert.equal(state.frontier.passBattleStarted, false);
+  const { camps, roads } = state.arena;
+  for (const [index, camp] of camps.entries()) {
+    const bend = roads[1 + index * 2].b;
+    const relief = opening.filter(unit => unit.side === camp.side && unit.post === 0);
+    const assault = opening.filter(unit => unit.side === camp.side && unit.attackingCamp);
+    assert.equal(relief.length, 5);
+    assert.equal(assault.length, 9);
+    assert.ok([...relief, ...assault].every(unit => (unit.x - bend.x) * camp.facing > 80), camp.side);
+    for (const postIndex of [camp.supplyPost, camp.forwardPost]) {
+      const post = state.frontier.points[postIndex];
+      const guards = state.units.filter(unit => unit.side === camp.side && unit.guardPost === postIndex);
+      assert.equal(guards.length, 1, post.name);
+      assert.ok(guards.every(unit => Math.abs(unit.y - post.y) > 60), post.name);
+    }
+  }
+});
+
+test('the four armies enter the main road in separate lanes and first exchange blows near the pass', () => {
+  const state = Battle.create({ mode: 'frontier', random: () => .72 });
+  Battle.begin(state);
+  const { camps, roads } = state.arena;
+  const [keep] = state.frontier.points;
+  const { a: west, b: east } = roads.find(road => road.main);
+  const entered = new Set();
+  const engaged = new Set();
+  let sidesAtFirstSiege;
+  let crossFlank = false;
+  let lastImpact = 0;
+  for (let frame = 0; frame < 32 * 60; frame++) {
+    Battle.step(state, 1 / 60);
+    if (!sidesAtFirstSiege && Object.values(state.frontier.armies).some(army => army.attackCamp)) {
+      sidesAtFirstSiege = new Set(state.frontier.passArrivals);
+    }
+    for (const unit of state.units) {
+      if (unit.post !== 0 || entered.has(unit.side)) continue;
+      const fork = unit.camp.facing === 1 ? west : east;
+      if ((unit.x - fork.x) * unit.camp.facing < 0) continue;
+      const lane = Math.sign(unit.camp.y - keep.y);
+      assert.ok((unit.y - fork.y) * lane >= 130, `${unit.side} cut across the fork`);
+      entered.add(unit.side);
+    }
+    for (const effect of impacts(state)) {
+      if (effect.id <= lastImpact) continue;
+      lastImpact = effect.id;
+      const source = state.units[effect.source];
+      for (const contact of effect.contacts) {
+        const target = state.units[contact.target];
+        if (!contact.amount || source.structure || target.structure) continue;
+        const nearKeep = Math.abs(effect.x - keep.x) < 500;
+        if (!engaged.has(source.side)) assert.ok(nearKeep, `${source.side} attacked before reaching the pass`);
+        engaged.add(source.side);
+        if (nearKeep && source.camp.facing !== target.camp.facing) crossFlank = true;
+      }
+    }
+    if (entered.size === camps.length && engaged.size === camps.length && crossFlank) break;
+  }
+  assert.deepEqual([...entered].sort(), camps.map(camp => camp.side).sort());
+  assert.deepEqual(engaged, entered);
+  assert.deepEqual(sidesAtFirstSiege, entered);
+  assert.ok(crossFlank, 'armies from opposite ends of the road must also fight at the pass');
+});
+
+test('each army opens with five central, seven primary, two secondary, and four home-defense troops', () => {
+  const state = freezeFrontier();
+  state.frontier.passBattleStarted = true;
+  Frontier.tick(state, 0);
+  for (const camp of state.arena.camps) {
+    const army = state.frontier.armies[camp.side];
+    const troops = state.units.filter(unit => unit.side === camp.side && !unit.structure);
+    const attackers = troops.filter(unit => unit.attackingCamp);
+    assert.notEqual(army.attackCamp, army.secondaryAttackCamp);
+    assert.equal(attackers.filter(unit => Frontier.attackTarget(state, camp.side, unit.squad) === army.attackCamp).length, 7);
+    assert.equal(attackers.filter(unit => Frontier.attackTarget(state, camp.side, unit.squad) === army.secondaryAttackCamp).length, 2);
+    assert.equal(troops.filter(unit => unit.post === 0).length, 5);
+    assert.equal(troops.filter(unit => unit.post === -1).length, 2);
+    for (const index of [camp.supplyPost, camp.forwardPost]) {
+      const point = state.frontier.points[index];
+      const guards = troops.filter(unit => !unit.attackingCamp && unit.post === index);
+      assert.equal(guards.length, 1);
+      const [guard] = guards;
+      Object.assign(guard, { x: point.x, y: point.y });
+      assert.ok(Frontier.inPost(point, Frontier.objective(state, guard)));
+      assert.equal(guard.guardPost, index);
+    }
+  }
+});
+
+test('reinforcements restore the four-way balance at the army cap', () => {
+  const state = freezeFrontier();
+  const [camp] = state.arena.camps;
+  const army = state.frontier.armies[camp.side];
+  state.frontier.passBattleStarted = true;
+  Frontier.tick(state, 0);
+  const casualties = state.units.filter(unit => unit.side === camp.side && unit.attackingCamp).slice(0, 3);
+  for (const unit of casualties) unit.hp = 0;
+  while (Battle.count(state, camp.side) < Frontier.ARMY_CAP) {
+    army.grain = Frontier.RECRUIT_COST;
+    assert.ok(Battle.reinforce(state, camp.side));
+  }
+  const troops = state.units.filter(unit => unit.side === camp.side && !unit.structure && unit.hp > 0);
+  const attacks = troops.filter(unit => unit.attackingCamp);
+  assert.equal(troops.filter(unit => unit.post === 0).length, 16);
+  assert.equal(attacks.filter(unit => Frontier.attackTarget(state, camp.side, unit.squad) === army.attackCamp).length, 20);
+  assert.equal(attacks.filter(unit => Frontier.attackTarget(state, camp.side, unit.squad) === army.secondaryAttackCamp).length, 5);
+  const defenders = troops.filter(unit => !unit.attackingCamp && unit.post !== 0);
+  assert.equal(defenders.length, 9);
+  for (const post of [camp.forwardPost, camp.supplyPost, -1]) assert.ok(defenders.filter(unit => unit.post === post).length <= 3);
+  const keep = state.frontier.points[0];
+  keep.owner = camp.side;
+  const center = troops.filter(unit => unit.post === 0);
+  for (const unit of center) {
+    Object.assign(unit, { x: keep.x, y: keep.y });
+    Frontier.objective(state, unit);
+    if (unit.member >= 3) assert.ok(!Frontier.inPost(keep, Frontier.objective(state, unit)));
+  }
+  assert.equal(center.filter(unit => unit.guardPost === 0).length, 3);
+});
+
+test('each battle draws two opposing targets without replacement', () => {
+  const plans = [0, .9].map(value => {
+    const state = Battle.create({ mode: 'frontier', random: () => value });
+    state.frontier.passBattleStarted = true;
+    Frontier.tick(state, 0);
+    return state.arena.camps.map(camp => {
+      const { attackCamp, secondaryAttackCamp } = state.frontier.armies[camp.side];
+      const targets = [attackCamp.side, secondaryAttackCamp.side];
+      assert.equal(new Set(targets).size, 2);
+      assert.ok(!targets.includes(camp.side));
+      return targets;
+    });
+  });
+  assert.notDeepEqual(plans[0], plans[1]);
+});
+
+test('a post defender returns to formation instead of chasing beyond its assigned area', () => {
+  const state = freezeFrontier();
+  const [camp] = state.arena.camps;
+  const post = state.frontier.points[camp.supplyPost];
+  const defender = state.units.find(unit => unit.side === camp.side && unit.post === camp.supplyPost && unit.index !== state.selected);
+  const rival = state.units.find(unit => unit.side === 'enemy' && !unit.structure);
+  const startX = post.x + 125;
+  Object.assign(defender, { x: startX, y: post.y, action: null });
+  Frontier.objective(state, defender);
+  Object.assign(rival, { x: post.x + 330, y: post.y });
+  assert.ok(Frontier.canFight(defender, rival));
+  Battle.step(state, 1 / 60);
+  assert.ok(defender.x < startX);
+});
+
+test('early assault reinforcements leave their fork or pass assembly point before besieging', () => {
+  const state = freezeFrontier();
+  const [camp] = state.arena.camps;
+  const post = state.frontier.points[camp.forwardPost];
+  const { a: fork } = state.arena.roads.find(road => road.main);
+  const rival = state.arena.camps.find(other => other !== camp && other.facing === camp.facing);
+  for (const unit of state.units.filter(unit => unit.side === camp.side && unit.attackingCamp)) unit.hp = 0;
+  assert.ok(Battle.reinforce(state, camp.side));
+  state.frontier.passBattleStarted = true;
+  state.frontier.armies[camp.side].attackCamp = rival;
+  for (const unit of state.units.slice(-3)) {
+    assert.ok(unit.attackingCamp && unit.marchToPass);
+    Object.assign(unit, { x: post.x, y: post.y });
+    const goal = Frontier.objective(state, unit);
+    assert.ok(goal.x > post.x + post.halfWidth);
+    assert.equal(unit.march.destination, 0);
+    Object.assign(unit, { x: fork.x + 300, y: fork.y + 240 });
+    Frontier.objective(state, unit);
+    if (unit.profile.weapon === 'bow') {
+      assert.equal(unit.marchToPass, true);
+      assert.equal(unit.march.destination, 0);
+      const [keep] = state.frontier.points;
+      Object.assign(unit, { x: keep.x - 420 * camp.facing, y: keep.y + 175 });
+      Frontier.objective(state, unit);
+    }
+    assert.equal(unit.marchToPass, false);
+    assert.equal(unit.march.destination, state.frontier.points.length + state.arena.camps.indexOf(rival));
+  }
+});
+
+test('assault reinforcements use the furthest safe rally post and otherwise march from the gate', () => {
+  for (const camp of Frontier.arena.camps) {
+    const state = freezeFrontier();
+    const { points, armies } = state.frontier;
+    const [keep] = points;
+    const forward = points[camp.forwardPost];
+    for (const post of [keep, forward, points[camp.supplyPost]]) post.owner = camp.side;
+    assert.equal(Frontier.rallyPost(state, camp), null);
+    const rival = state.arena.camps.find(other => other.facing !== camp.facing);
+    armies[camp.side].attackCamp = rival;
+    state.frontier.passBattleStarted = true;
+    assert.equal(Frontier.rallyPost(state, camp), keep);
+    const main = state.units.find(unit => unit.side === camp.side && unit.attackingCamp && Frontier.attackTarget(state, camp.side, unit.squad) === rival);
+    for (const unit of state.units.filter(unit => unit.side === camp.side && unit.squad === main.squad)) unit.hp = 0;
+    assert.ok(Battle.reinforce(state, camp.side));
+    assert.ok(state.units.slice(-3).every(unit => Frontier.inPost(keep, unit) && unit.attackingCamp));
+    const opponent = state.units.find(unit => unit.camp === rival);
+    const original = { x: opponent.x, y: opponent.y };
+    Object.assign(opponent, { x: keep.x + 190, y: keep.y });
+    assert.equal(Frontier.rallyPost(state, camp), forward);
+    Object.assign(opponent, { x: camp.x + 300, y: camp.y });
+    assert.equal(Frontier.rallyPost(state, camp), null);
+    Object.assign(opponent, original);
+    points[camp.supplyPost].owner = rival.side;
+    assert.equal(Frontier.rallyPost(state, camp), null);
+    armies[camp.side].grain = Frontier.RECRUIT_COST;
+    assert.ok(Battle.reinforce(state, camp.side));
+    assert.equal(armies[camp.side].recruitAt, state.time + 18);
+    assert.ok(state.units.slice(-3).every(unit => unit.attackingCamp && Math.hypot(unit.x - camp.x, unit.y - camp.y) < 250));
+  }
+});
+
+test('assault teams keep distinct targets and replan from the current branch after a gate falls', () => {
+  const state = freezeFrontier();
+  const { armies, points } = state.frontier;
+  const [keep] = points;
+  const [home, northeast, southeast, northwest] = state.arena.camps;
+  const [first, second] = state.units.filter(unit => unit.side === home.side && unit.attackingCamp);
+  const [guardA, guardB] = state.units.filter(unit => unit.side === home.side && unit.post === 0);
+  armies[home.side].attackOrder = [northeast, northwest, southeast];
+  state.frontier.passBattleStarted = true;
+  keep.owner = home.side;
+  points[northeast.supplyPost].owner = home.side;
+  state.units[armies[southeast.side].gate].hp = 100;
+  state.units[armies[northwest.side].gate].hp = 1;
+  for (const unit of [guardA, guardB, first, second]) {
+    Object.assign(unit, { x: keep.x, y: keep.y });
+    Frontier.objective(state, unit);
+  }
+  assert.deepEqual([guardA.guardPost, guardB.guardPost], [0, 0]);
+  assert.equal(armies[home.side].attackCamp, northeast);
+  assert.equal(armies[home.side].secondaryAttackCamp, northwest);
+  const flanker = state.units.find(unit => unit.side === home.side && unit.attackingCamp && unit.squad !== first.squad);
+  Object.assign(flanker, { x: keep.x, y: keep.y });
+  Frontier.objective(state, flanker);
+  assert.notEqual(first.march.destination, flanker.march.destination);
+  assert.equal(first.march.destination, second.march.destination);
+
+  const relay = points[northeast.supplyPost];
+  relay.owner = northeast.side;
+  points[southeast.supplyPost].owner = home.side;
+  Object.assign(first, { x: relay.x, y: relay.y });
+  Frontier.objective(state, first);
+  assert.equal(armies[home.side].attackCamp, northeast);
+
+  state.units[armies[northeast.side].gate].hp = 0;
+  Frontier.objective(state, first);
+  assert.equal(armies[home.side].attackCamp, southeast);
+  assert.equal(armies[home.side].secondaryAttackCamp, northwest);
+  assert.deepEqual(first.march.stops.filter(index => index < points.length),
+    [northeast.supplyPost, northeast.forwardPost, southeast.forwardPost, southeast.supplyPost]);
+
+  state.units[armies[southeast.side].gate].hp = 0;
+  Frontier.objective(state, first);
+  assert.equal(armies[home.side].attackCamp, northwest);
+  assert.equal(armies[home.side].secondaryAttackCamp, northwest);
+  assert.ok(first.march.stops.includes(northwest.forwardPost));
+});
+
+test('siege spears advance past a distant skirmisher while shield infantry turn to intercept', () => {
+  for (const weapon of ['spear', 'shield']) {
+    const state = freezeFrontier();
+    const [keep] = state.frontier.points;
+    const [, target] = state.arena.camps;
+    const soldier = state.units.find(unit => unit.side === 'ally' && unit.attackingCamp && unit.profile.weapon === weapon);
+    const opponent = state.units.find(unit => unit.side === target.side && !unit.structure);
+    keep.owner = 'ally';
+    state.frontier.passBattleStarted = true;
+    state.frontier.armies.ally.attackCamp = target;
+    Object.assign(soldier, { x: keep.x, y: keep.y, marchToPass: false, action: null });
+    Object.assign(opponent, { x: keep.x - 195, y: keep.y });
+    Battle.step(state, 1 / 60);
+    assert.equal(Math.sign(soldier.x - keep.x), weapon === 'spear' ? 1 : -1);
+  }
+});
+
+test('a siege spearman prefers a reachable target gate over a closer skirmisher', () => {
+  const state = freezeFrontier();
+  const target = state.arena.camps.find(camp => camp.side === 'enemy');
+  const gate = state.units[state.frontier.armies[target.side].gate];
+  const soldier = state.units.find(unit => unit.side === 'ally' && unit.attackingCamp && unit.profile.weapon === 'spear');
+  const opponent = state.units.find(unit => unit.side === target.side && !unit.structure);
+  state.frontier.passBattleStarted = true;
+  state.frontier.armies.ally.attackCamp = target;
+  const startX = gate.x - 160;
+  Object.assign(soldier, { x: startX, y: gate.y, marchToPass: false, action: null });
+  Object.assign(opponent, { x: startX - 85, y: gate.y });
+  assert.ok(Frontier.canFight(soldier, opponent));
+  assert.ok(Frontier.canFight(soldier, gate, soldier, gate));
+
+  Battle.step(state, 1 / 60);
+
+  assert.ok(soldier.x > startX);
+});
+
+test('a siege soldier captures the forward post and depot before destroying its assigned gate', () => {
+  const state = freezeFrontier();
+  const { armies, points } = state.frontier;
+  const [keep] = points;
+  const [home, target, other] = state.arena.camps;
+  const marcher = state.units.find(unit => unit.side === home.side && unit.attackingCamp);
+  const [guardA, guardB] = state.units.filter(unit => unit.side === home.side && unit.post === 0);
+  for (const unit of state.units) if (!unit.structure && unit.side !== home.side) unit.hp = 0;
+  keep.owner = home.side;
+  armies[home.side].attackCamp = target;
+  state.frontier.passBattleStarted = true;
+  guardA.guardPost = guardB.guardPost = 0;
+  Object.assign(marcher, { x: keep.x, y: keep.y, action: null });
+  const gate = state.units[armies[target.side].gate];
+  gate.hp = 75;
+  const captures = [];
+  const stops = [target.forwardPost, target.supplyPost];
+  for (let frame = 0; frame < 45 * 60 && gate.hp > 0; frame++) {
+    Battle.step(state, 1 / 60);
+    for (const index of stops) {
+      if (points[index].owner === home.side && !captures.includes(index)) captures.push(index);
+    }
+  }
+  assert.deepEqual(captures, stops);
+  assert.equal(gate.hp, 0);
+  assert.notEqual(armies[home.side].attackCamp, target);
+  assert.equal(state.units[armies[other.side].gate].hp, Frontier.GATE_HP);
+});
+
+test('the two forks have four usable branches and the banks prevent shortcuts across either gap', () => {
+  const state = freezeFrontier();
+  const hero = Battle.player(state);
+  const [keep] = state.frontier.points;
+  const [ally, enemy, third, northwest] = state.arena.camps;
+  const lookout = state.frontier.points[northwest.supplyPost];
+  const { field } = state.arena;
+  const main = state.arena.roads.filter(road => road.main);
+  assert.equal(main.length, 1);
+  const { a: west, b: east } = main[0];
+  assert.equal(west.y, keep.y);
+  assert.equal(east.y, keep.y);
+  assert.equal(east.x - west.x, 3238);
+  const approaches = state.arena.roads.filter(({ main, a, b }) => !main && a.y === b.y);
+  assert.equal(approaches.length, 4);
+  assert.equal(state.frontier.points.length, 9);
+  assert.ok(state.frontier.points.every(post => !Frontier.inPost(post, west) && !Frontier.inPost(post, east)));
+  for (const [index, { a, b }] of approaches.entries()) {
+    const { x, facing, supplyPost, forwardPost } = state.arena.camps[index];
+    const onRoad = state.frontier.points.filter(post => post.y === a.y &&
+      (post.x - x) * facing > post.halfWidth && (b.x - post.x) * facing > post.halfWidth);
+    assert.deepEqual(onRoad, [state.frontier.points[supplyPost], state.frontier.points[forwardPost]]);
+    assert.ok(Math.abs(b.x - x) > 750 * 1.7);
+    const slope = state.arena.roads.find(({ a }) => a === b);
+    assert.ok(Math.hypot(slope.b.x - b.x, slope.b.y - b.y) < Math.hypot(550, 830) * 1.7);
+  }
+  const openPass = { x: keep.x - 700, y: keep.y };
+  const northBank = Frontier.travel(openPass, openPass.x, field.top, false);
+  const southBank = Frontier.travel(openPass, openPass.x, field.bottom, false);
+  assert.ok(southBank.y - northBank.y > 1087);
+  assert.ok(state.arena.roads.every(({ a, b }) => Frontier.canFight(a, b)));
+  for (const [upper, lower] of [[northwest, ally], [enemy, third]]) {
+    assert.equal(Frontier.canFight(upper, lower), false);
+    assert.ok(Frontier.travel(upper, lower.x, lower.y, false).y < keep.y);
+  }
+  // Find the bank at the lookout's x coordinate rather than assuming a rectangular edge.
+  const bankStart = { x: lookout.x + 80, y: lookout.y };
+  const bank = Frontier.travel(bankStart, bankStart.x, ally.y, false);
+  assert.ok(bank.y > lookout.y + 360 && bank.y < keep.y);
+  Object.assign(hero, { x: bank.x, y: bank.y - 35, action: null });
+  step(state, .55, { y: 1 });
+  assert.ok(Math.abs(hero.y - bank.y) < 18);
+  const onField = () => assert.deepEqual(Frontier.boundaryPoint(hero.x, hero.y), { x: hero.x, y: hero.y });
+  onField();
+  assert.equal(Battle.act(state, 'dash', { y: 1 }), true);
+  step(state, .25);
+  onField();
+  hero.knockY = 1400;
+  step(state, .3);
+  onField();
+  assert.ok(hero.y < bank.y + 75);
+});
+
+test('the central gatehouse blocks its footprint and leaves both bypasses open', () => {
+  const { buildings, posts } = Frontier.arena;
+  const keep = buildings.find(building => building.kind === 'keep');
+  const from = { x: keep.x, y: posts[0].y };
+  const behind = { x: keep.x, y: keep.y - 125 };
+  assert.equal(Frontier.canFight(from, behind), false);
+  const stopped = Frontier.travel(from, behind.x, behind.y, false);
+  assert.ok(stopped.y > keep.y + keep.depth / 2);
+  for (const y of [from.y, behind.y]) {
+    const start = { x: keep.x - 450, y };
+    const end = { x: keep.x + 450, y };
+    assert.deepEqual(Frontier.travel(start, end.x, end.y, false), end);
+    assert.equal(Frontier.canFight(start, end), true);
+  }
+});
+
+test('the Baiyangtun depot blocks its footprint and leaves the capture yard open', () => {
+  const { buildings, camps, posts } = Frontier.arena;
+  const post = posts[camps[0].supplyPost];
+  const depot = buildings.find(({ kind }) => kind === 'baiyang-depot');
+  assert.ok(Frontier.travel(post, depot.x, depot.y, false).y > depot.y + depot.depth / 2);
+  for (const y of [post.y, post.y - post.halfDepth + 8]) {
+    const start = { x: post.x - 200, y };
+    const end = { x: post.x + 200, y };
+    assert.deepEqual(Frontier.travel(start, end.x, end.y, false), end);
+    assert.equal(Frontier.canFight(start, end), true);
+  }
+});
+
+test('the Baiyangtun roadside props have narrow footprints outside the capture yard', () => {
+  const { buildings, camps, posts } = Frontier.arena;
+  const post = posts[camps[0].supplyPost];
+  const poplars = buildings.filter(({ kind, x, y }) => kind === 'poplar' && Math.hypot(x - post.x, y - post.y) < 550);
+  const cart = buildings.find(({ kind }) => kind === 'baiyang-grain-cart');
+  assert.equal(poplars.length, 3);
+  for (const prop of [...poplars, cart]) {
+    assert.ok(!Frontier.inPost(post, prop, prop.footprintWidth / 2));
+    const start = { x: prop.x, y: prop.y + 45 };
+    assert.ok(Frontier.travel(start, prop.x, prop.y, false).y > prop.y + prop.depth / 2);
+  }
+  for (const { x, y } of poplars) {
+    const start = { x: x + 32, y: y + 36 };
+    const end = { x: start.x, y: y - 36 };
+    assert.deepEqual(Frontier.travel(start, end.x, end.y, false), end);
+  }
+});
+
+test('frontier grove footprints leave every march route and capture yard clear', () => {
+  const { buildings, roads, posts } = Frontier.arena;
+  const trees = buildings.filter(({ tree, depth }) => tree && depth > 0);
+  for (const { x, y, depth } of trees) {
+    assert.deepEqual(Frontier.boundaryPoint(x, y), { x, y });
+    for (const { a, b, width } of roads) {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy)));
+      assert.ok(Math.hypot(x - a.x - t * dx, y - a.y - t * dy) > (width + depth) / 2);
+    }
+    assert.ok(posts.every(post => !Frontier.inPost(post, { x, y }, depth / 2)));
+  }
+});
+
+test('the eastern and northwestern garrisons can march out past their buildings', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const camps = state.arena.camps.slice(1);
+  assert.equal(camps.length, 3);
+  for (const camp of camps) {
+    const gate = state.units[state.frontier.armies[camp.side].gate];
+    assert.equal(gate.building ?? gate.headquarters, camp.gate ?? camp.headquarters);
+    assert.equal(Frontier.canFight({ x: gate.x + 125 * camp.facing, y: gate.y }, gate), true);
+    for (const unit of state.units.filter(unit => !unit.structure && unit.side === camp.side)) {
+      const x = unit.x + 15 * camp.facing;
+      assert.deepEqual(Frontier.travel(unit, x, unit.y, false), { x, y: unit.y });
+    }
+  }
+
+  Battle.begin(state);
+  step(state, 6);
+  for (const camp of camps) {
+    const garrison = state.units.filter(unit => !unit.structure && unit.side === camp.side);
+    assert.ok(garrison.filter(unit => unit.post !== -1).every(unit => (unit.x - camp.x) * camp.facing > 180), camp.post);
+    assert.ok(garrison.filter(unit => unit.post === -1).every(unit => (unit.x - camp.x) * camp.facing < 0), camp.post);
+  }
+});
+
+test('the northwestern army captures North Watch and recruits from its own stockade', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const camp = state.arena.camps.find(({ side }) => side === 'fourth');
+  const post = state.frontier.points[camp.supplyPost];
+  assert.equal(post.name, '北望台');
+  assert.equal(post.owner, null);
+  assert.ok(post.x > camp.x);
+  Battle.begin(state);
+  step(state, 10);
+  assert.equal(post.owner, camp.side);
+  assert.equal(state.frontier.armies[camp.side].waves, 1);
+  assert.equal(Battle.count(state, camp.side), Frontier.ARMY_SIZE + 3);
+  assert.ok(state.units.filter(unit => unit.side === camp.side).every(unit => unit.structure || unit.camp === camp));
+});
+
+test('the eastern and northwestern walls meet the banks and only admit their own army until the gate falls', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  Battle.begin(state);
+  for (const camp of state.arena.camps.slice(1)) {
+    const gate = state.units[state.frontier.armies[camp.side].gate];
+    assert.equal(Frontier.gateOpen(state, gate), false);
+    const [north, south] = state.arena.campWalls.filter(({ side }) => side === camp.side);
+    const lineX = y => camp.x + (y - camp.y) * (camp.headquarters ?? camp.gate).wallSlope;
+    for (const wall of [north, south]) {
+      const { x, y } = { x: (wall.a.x + wall.b.x) / 2, y: (wall.a.y + wall.b.y) / 2 };
+      const start = { x: x - 60, y };
+      assert.equal(Frontier.canFight(start, { x: x + 60, y }), false);
+      assert.ok(Frontier.travel(start, x + 60, y, false).x < x);
+    }
+    const onField = ({ x, y }) => {
+      const point = Frontier.boundaryPoint(x, y);
+      return point.x === x && point.y === y;
+    };
+    for (let y = north.a.y - 26; y <= south.b.y + 26; y += 2) {
+      if (y > north.b.y && y < south.a.y) continue;
+      const x = lineX(y);
+      const start = { x: x - 60, y };
+      const end = { x: x + 60, y };
+      if (onField(start) && onField(end)) assert.ok(Frontier.travel(start, end.x, y, false).x < x);
+    }
+
+    const exit = { x: gate.x + 145 * camp.facing, y: gate.y };
+    const interior = { x: gate.x - 145 * camp.facing, y: gate.y };
+    const guard = state.units.find(unit => !unit.structure && unit.side === camp.side);
+    Object.assign(guard, { x: gate.x - 50 * camp.facing, y: gate.y });
+    assert.equal(Frontier.gateOpen(state, gate), true);
+    for (const { side } of state.arena.camps) {
+      const unit = state.units.find(unit => unit.side === side && !unit.structure);
+      const entering = Frontier.travel({ ...unit, ...exit }, interior.x, interior.y, false);
+      const leaving = Frontier.travel({ ...unit, ...interior }, exit.x, exit.y, false);
+      if (side === camp.side) {
+        assert.deepEqual(entering, interior);
+        assert.deepEqual(leaving, exit);
+      } else {
+        assert.ok((entering.x - gate.x) * camp.facing > 0);
+        assert.ok((leaving.x - gate.x) * camp.facing < 0);
+        assert.equal(Frontier.canFight(exit, interior, unit), false);
+        assert.equal(Frontier.canFight(exit, gate, unit), true);
+      }
+    }
+    Object.assign(guard, interior);
+    assert.equal(Frontier.gateOpen(state, gate), false);
+    gate.hp = 0;
+    const intruder = { ...Battle.player(state), ...exit };
+    assert.deepEqual(Frontier.travel(intruder, interior.x, interior.y, false), interior);
+    assert.equal(Frontier.canFight(exit, interior, intruder), true);
+    assert.equal(Frontier.gateOpen(state, gate), false);
+  }
+});
+
+test('the commander can break each opposing gate from the attacking side', () => {
+  for (const { side, facing } of Frontier.arena.camps.slice(1)) {
+    const state = freezeFrontier();
+    const hero = Battle.player(state);
+    const gate = state.units[state.frontier.armies[side].gate];
+    Object.assign(hero, { x: gate.x + 142 * facing, y: gate.y, facing: -facing, action: null });
+    gate.hp = 12;
+    assert.equal(Battle.act(state, 'attack'), true);
+    step(state, .30);
+    assert.equal(gate.hp, 0);
+    assert.equal(Battle.count(state, side), 0);
+    const interior = { x: gate.x - 90 * facing, y: gate.y };
+    assert.deepEqual(Frontier.travel(hero, interior.x, interior.y, false), interior);
+  }
+});
+
+test('both wall wings can be struck away from the gate and use the same stockade health and shake', () => {
+  for (const { side, facing } of Frontier.arena.camps.slice(1)) {
+    const state = freezeFrontier();
+    const gate = state.units[state.frontier.armies[side].gate];
+    const hero = Battle.player(state);
+    const walls = state.arena.campWalls.filter(wall => wall.side === side);
+    for (const { a, b } of walls) {
+      const x = (a.x + b.x) / 2;
+      const y = (a.y + b.y) / 2;
+      Object.assign(hero, { x: x + 69 * facing, y, facing: -facing, action: null, combo: null, attackCooldown: 0 });
+      const hp = gate.hp;
+      assert.equal(Battle.act(state, 'attack'), true);
+      step(state, .32);
+      const impact = impacts(state).at(-1);
+      const contacts = impact.contacts.filter(contact => contact.target === gate.index);
+      assert.equal(contacts.length, 1);
+      const [contact] = contacts;
+      assert.ok(Math.abs(contact.y - y) < 35);
+      assert.ok(Math.abs(contact.y - gate.y) > 150);
+      assert.equal(gate.hp, hp - impact.shape.damage);
+      assert.ok(gate.shake.time > state.time - .32);
+      assert.deepEqual([gate.x, gate.y, gate.reaction], [state.arena.camps.find(camp => camp.side === side).x,
+        state.arena.camps.find(camp => camp.side === side).y, null]);
+      assert.ok(state.effects.some(effect => effect.type === 'number' && effect.x === contact.x && effect.y === contact.y));
+    }
+  }
+});
+
+test('a wide strike that reaches the gate and its wall only damages the stockade once', () => {
+  const state = freezeFrontier();
+  const gate = state.units[state.frontier.armies.enemy.gate];
+  const hero = Battle.player(state);
+  Object.assign(hero, { x: gate.x - 96, y: gate.y + 57, facing: 1, action: null });
+  assert.equal(Battle.act(state, 'skill'), true);
+  step(state, .93);
+  const contacts = impacts(state).flatMap(impact => impact.contacts.filter(contact => contact.target === gate.index));
+  assert.equal(contacts.length, 1);
+  assert.equal(gate.hp, gate.maxHp - hero.profile.skill.damage);
+  assert.ok(gate.shake);
+});
+
+test('the southwest camp keeps the starting formation clear and its gate reachable', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const [camp] = state.arena.camps;
+  const hero = Battle.player(state);
+  const exit = { x: camp.x + 168, y: camp.y };
+  assert.deepEqual(Frontier.travel(hero, exit.x, exit.y, false), exit);
+  assert.equal(Frontier.canFight(exit, camp), true);
+
+  for (const unit of state.units.filter(unit => unit.side === 'ally' && !unit.structure)) {
+    const stepForward = Frontier.travel(unit, unit.x + 4, unit.y, false);
+    assert.equal(stepForward.x, unit.x + 4);
+  }
+});
+
+test('the southwest commander starts behind the infantry and stays put during deployment', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const hero = Battle.player(state);
+  const infantry = state.units.filter(unit => unit.side === 'ally' && !unit.structure && unit !== hero);
+  assert.ok(infantry.every(unit => (unit.x - hero.x) * hero.facing > 0));
+
+  Battle.begin(state);
+  assert.equal(Battle.reinforce(state), true);
+  const start = { x: hero.x, y: hero.y };
+  step(state, 6);
+  assert.deepEqual({ x: hero.x, y: hero.y }, start);
+});
+
+test('the north tent leaves a clear route across the southwest camp to the gate', () => {
+  const [camp] = Frontier.arena.camps;
+  const yard = { x: camp.x - 400, y: camp.y - 157 };
+  const approach = { x: camp.x - 90, y: yard.y };
+  const entrance = { x: approach.x, y: camp.y };
+  const exit = { x: camp.x + 168, y: camp.y };
+
+  assert.deepEqual(Frontier.travel(yard, approach.x, approach.y, false), approach);
+  assert.deepEqual(Frontier.travel(approach, entrance.x, entrance.y, false), entrance);
+  assert.deepEqual(Frontier.travel(entrance, exit.x, exit.y, false), exit);
+});
+
+test('southwest tents, granary, and supply crates block their ground footprints', () => {
+  const { arena } = Battle.create({ mode: 'frontier' });
+  const props = arena.buildings.filter(({ kind, y }) =>
+    y > arena.height / 2 && ['tent', 'camp-granary', 'camp-supplies'].includes(kind));
+  assert.deepEqual(props.map(({ kind }) => kind), ['tent', 'tent', 'camp-granary', 'camp-supplies']);
+  for (const { x, y, width, kind } of props) {
+    const from = { x: x + width / 2 + 44, y };
+    const towardProp = Frontier.travel(from, x, y, false);
+    assert.ok(towardProp.x > x + width / 2 && towardProp.x < from.x, kind);
+  }
+});
+
+test('southwest infantry clear the gate with the commander idle, advancing, or recruiting', () => {
+  for (const [name, input, recruit] of [
+    ['idle', {}, false],
+    ['advancing', { x: 1 }, false],
+    ['recruiting', {}, true],
+  ]) {
+    const state = Battle.create({ mode: 'frontier' });
+    const [camp] = state.arena.camps;
+    Battle.begin(state);
+    if (recruit) assert.equal(Battle.reinforce(state), true);
+    step(state, 6, input);
+
+    const infantry = state.units.filter(unit => unit.side === 'ally' && !unit.structure && unit !== Battle.player(state));
+    assert.equal(infantry.length, recruit ? 20 : 17);
+    const leftInside = infantry.filter(unit => unit.post !== -1 && unit.x <= camp.x + camp.gate.width / 2);
+    assert.deepEqual(leftInside.map(unit => unit.index), [], name);
+    assert.ok(infantry.filter(unit => unit.post === -1).every(unit => unit.x < camp.x), name);
+  }
+});
+
+test('the stockade keeps its walls solid and shows an open passage for friendly troops', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const gate = state.units[state.frontier.armies.ally.gate];
+  const hero = Battle.player(state);
+  assert.equal(Frontier.gateOpen(state, gate), false);
+  Battle.begin(state);
+  assert.equal(Frontier.gateOpen(state, gate), false);
+  hero.x = gate.x - 70;
+  hero.y = gate.y;
+  assert.equal(Frontier.gateOpen(state, gate), true);
+  assert.deepEqual(Frontier.travel(hero, gate.x + 120, gate.y, false), { x: gate.x + 120, y: gate.y });
+  for (const offset of [-45, 45]) {
+    const from = { ...hero, x: gate.x - 120, y: gate.y + offset };
+    const exit = { x: gate.x + 120, y: from.y };
+    assert.deepEqual(Frontier.travel(from, exit.x, exit.y, false), exit);
+  }
+  hero.x = gate.x + 160;
+  assert.equal(Frontier.gateOpen(state, gate), false);
+
+  for (const { a, b } of state.arena.campWalls) {
+    const x = (a.x + b.x) / 2;
+    const y = (a.y + b.y) / 2;
+    const start = { x: x - 80, y };
+    const end = { x: x + 80, y };
+    assert.equal(Frontier.canFight(start, end), false);
+    assert.ok(Frontier.travel(start, end.x, end.y, false).x < end.x);
+  }
+});
+
+test('the southwest stockade reaches both banks and admits enemies only after the gate falls', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const gate = state.units[state.frontier.armies.ally.gate];
+  const hero = Battle.player(state);
+  const enemy = state.units.find(unit => unit.side === 'enemy' && !unit.structure);
+  const [{ a: south, b: southJamb }, { a: northJamb, b: north }] = state.arena.campWalls;
+  const lineX = y => gate.x + (y - gate.y) * gate.building.wallSlope;
+  for (const node of [south, southJamb, northJamb, north]) assert.equal(node.x, lineX(node.y));
+  const wallPanels = state.arena.buildings.filter(building => building.kind === 'camp-wall-panel' && building.side === 'ally');
+  for (const { a, b } of wallPanels) {
+    assert.ok(Math.abs(a.x - lineX(a.y)) < 1e-7);
+    assert.ok(Math.abs(b.x - lineX(b.y)) < 1e-7);
+  }
+  assert.equal(Frontier.boundaryPoint(north.x, north.y - 20).y, north.y);
+  assert.equal(Frontier.boundaryPoint(south.x, south.y + 20).y, south.y);
+  const inside = south.x - 54;
+  const outside = north.x + 54;
+
+  for (let y = north.y; y <= south.y; y += 2) {
+    const from = { ...enemy, x: outside, y };
+    assert.ok(Frontier.travel(from, inside, y, false).x > inside, `bypass at y=${y}`);
+  }
+  for (const y of [north.y, gate.y - 330, gate.y + 330, south.y]) {
+    assert.ok(Frontier.travel({ ...hero, x: inside, y }, outside, y, false).x < outside);
+  }
+
+  Object.assign(enemy, { x: gate.x + 125, y: gate.y });
+  Object.assign(hero, { x: gate.x - 125, y: gate.y });
+  assert.equal(Frontier.canFight(enemy, hero), false);
+  assert.equal(Frontier.canFight(enemy, gate), true);
+  assert.ok(Frontier.travel(enemy, hero.x, hero.y, false).x > gate.x);
+  gate.hp = 0;
+  assert.deepEqual(Frontier.travel(enemy, hero.x, hero.y, false), { x: hero.x, y: hero.y });
+  assert.ok(Frontier.travel({ ...enemy, x: outside, y: north.y }, inside, north.y, false).x > inside);
+});
+
+test('the commander can ride the horse just outside the southwest gate and leave it where he dismounts', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const hero = Battle.player(state);
+  const { horse } = state.frontier;
+  const gate = state.units[state.frontier.armies.ally.gate];
+  const start = { x: horse.x, y: horse.y };
+  assert.ok(horse.x > gate.x + (horse.y - gate.y) * gate.building.wallSlope);
+  assert.ok(Math.hypot(horse.x - hero.x, horse.y - hero.y) < 600);
+  assert.equal(Battle.toggleMount(state), false);
+  Battle.begin(state);
+  assert.equal(Battle.toggleMount(state), false);
+  for (let i = 0; i < 180 && !Battle.canMount(state); i++) Battle.step(state, 1 / 60, { x: 1 });
+  assert.equal(Battle.toggleMount(state), true);
+  assert.equal(horse.rider, hero.index);
+  assert.deepEqual({ x: hero.x, y: hero.y }, start);
+  for (const action of ['skill', 'dash']) assert.equal(Battle.act(state, action), false);
+
+  step(state, .5, { x: 1, flourish: true });
+  assert.ok(hero.x - start.x > .5 * hero.profile.speed);
+  assert.equal(hero.action, null);
+  assert.equal(hero.flourish, null);
+  const stop = { x: hero.x, y: hero.y };
+  assert.equal(Battle.toggleMount(state), true);
+  assert.equal(horse.rider, null);
+  assert.deepEqual({ x: horse.x, y: horse.y }, stop);
+  assert.ok(Math.hypot(hero.x - stop.x, hero.y - stop.y) > 0);
+  assert.deepEqual(Frontier.travel(stop, hero.x, hero.y, false), { x: hero.x, y: hero.y });
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(Battle.toggleMount(state), false);
+  step(state, 1);
+  for (let i = 0; i < 45 && !Battle.canMount(state); i++) {
+    step(state, 1 / 60, { x: Math.sign(horse.x - hero.x), y: Math.sign(horse.y - hero.y) });
+  }
+  assert.equal(Battle.toggleMount(state), true);
+
+  const freshHorse = Battle.create({ mode: 'frontier' }).frontier.horse;
+  assert.deepEqual({ x: freshHorse.x, y: freshHorse.y }, start);
+  assert.equal(freshHorse.rider, null);
+});
+
+test('the commander cannot mount through the stockade wall and the horse stays when the rider falls', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  const hero = Battle.player(state);
+  const { horse } = state.frontier;
+  const { a, b } = state.arena.campWalls[0];
+  const x = (a.x + b.x) / 2;
+  const y = (a.y + b.y) / 2;
+  Object.assign(horse, { x: x + 39, y });
+  Object.assign(hero, { x: x - 39, y });
+  Battle.begin(state);
+  assert.equal(Battle.toggleMount(state), false);
+  Object.assign(hero, { x: horse.x + 34, y });
+  assert.equal(Battle.toggleMount(state), true);
+  step(state, .3, { x: 1 });
+  assert.equal(Battle.isMounted(state), true);
+  const stop = { x: hero.x, y: hero.y };
+  hero.hp = 0;
+  Battle.step(state, 1 / 60);
+  assert.equal(horse.rider, null);
+  assert.deepEqual({ x: horse.x, y: horse.y }, stop);
+  const infantry = Battle.player(state);
+  assert.notEqual(infantry, hero);
+  Object.assign(infantry, stop);
+  assert.equal(Battle.canMount(state), false);
+});
+
+function mountedFrontier() {
+  const state = Battle.create({ mode: 'frontier' });
+  const hero = Battle.player(state);
+  for (const unit of state.units) {
+    if (unit !== hero && !unit.structure) unit.hp = 0;
+  }
+  Object.assign(hero, { x: state.frontier.horse.x, y: state.frontier.horse.y });
+  Battle.begin(state);
+  assert.equal(Battle.toggleMount(state), true);
+  return { state, hero };
+}
+
+function ridingTarget(state, index, x, y) {
+  const target = state.units.filter(unit => unit.side === 'enemy' && !unit.structure)[index];
+  Object.assign(target, { x, y, hp: 1000, maxHp: 1000, dummy: true });
+  return target;
+}
+
+test('a mounted jump follows the takeoff direction and resumes mounted controls after landing', () => {
+  const { state, hero } = mountedFrontier();
+  const start = { x: hero.x, y: hero.y };
+
+  assert.equal(Battle.act(state, 'jump'), true);
+  assert.equal(Battle.jumpHeight(hero.jump), 0);
+  step(state, .37);
+  const stationaryHeight = Battle.jumpHeight(hero.jump);
+  assert.ok(stationaryHeight > 50);
+  assert.deepEqual({ x: hero.x, y: hero.y }, start);
+  step(state, .5);
+  assert.equal(hero.jump, null);
+
+  assert.equal(Battle.act(state, 'jump', { x: 1 }), true);
+  step(state, .37, { x: -1, attack: true });
+  assert.ok(Battle.jumpHeight(hero.jump) > stationaryHeight);
+  assert.ok(hero.x - start.x > 160);
+  assert.equal(hero.y, start.y);
+  assert.equal(hero.facing, 1);
+  assert.equal(hero.action, null);
+  assert.equal(Battle.act(state, 'attack'), false);
+  assert.equal(Battle.act(state, 'jump'), false);
+  assert.equal(Battle.toggleMount(state), false);
+  step(state, .5);
+  assert.equal(hero.jump, null);
+  assert.equal(Battle.isMounted(state), true);
+  assert.ok(hero.x - start.x > 320);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(hero.action.mounted, true);
+});
+
+test('a mounted jump follows the existing boulder footprint from takeoff through landing', () => {
+  const { state, hero } = mountedFrontier();
+  const boulder = state.arena.obstacles.find(obstacle => obstacle.type === 'boulder');
+  Object.assign(hero, { x: boulder.x - boulder.radius - 35, y: boulder.footprint.y });
+
+  assert.equal(Battle.act(state, 'jump', { x: 1 }), true);
+  step(state, .37);
+  assert.ok(Battle.jumpHeight(hero.jump) > 50);
+  assert.ok(hero.x <= boulder.x - boulder.radius - 11);
+  step(state, .5);
+  assert.equal(hero.jump, null);
+  assert.ok(hero.x <= boulder.x - boulder.radius - 11);
+  assert.equal(Battle.toggleMount(state), true);
+});
+
+test('a mounted chop keeps moving and strikes from the horse\'s current position', () => {
+  const { state, hero } = mountedFrontier();
+  const start = hero.x;
+  const target = ridingTarget(state, 0, start + 258, hero.y);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  assert.equal(Battle.toggleMount(state), false);
+  step(state, .10, { x: 1 });
+  assert.ok(hero.x - start > 50);
+  const beforeReverse = hero.x;
+  Battle.turn(state, -1);
+  Battle.step(state, 1 / 60, { x: -1 });
+  assert.equal(hero.action.dx, 1);
+  assert.equal(hero.facing, 1);
+  assert.equal(hero.x, beforeReverse);
+
+  step(state, .27, { x: 1 });
+  const [impact] = impacts(state);
+  assert.equal(impact.attackStage, 1);
+  assert.equal(impact.contacts[0].target, target.index);
+  assert.ok(impact.x > start + 160);
+  assert.ok(target.hp < target.maxHp);
+  step(state, .26);
+  assert.equal(hero.action, null);
+  assert.equal(state.impactId, 1);
+  assert.equal(Battle.toggleMount(state), true);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(hero.action.mounted, undefined);
+});
+
+test('holding attack rides through all three cuts, with only the return sweep reaching the rear flank', () => {
+  const { state, hero } = mountedFrontier();
+  const front = ridingTarget(state, 0, hero.x + 91, hero.y + 22);
+  const flank = ridingTarget(state, 1, hero.x - 49, hero.y + 83);
+  const seen = new Map();
+  for (let i = 0; i < 92; i++) {
+    Battle.step(state, 1 / 60, { attack: true });
+    for (const impact of impacts(state)) seen.set(impact.id, impact);
+  }
+  const cuts = [...seen.values()];
+  assert.deepEqual(cuts.map(cut => cut.attackStage), [1, 2, 3]);
+  assert.deepEqual(cuts.map(cut => cut.contacts.map(({ target }) => target)), [
+    [front.index], [front.index, flank.index], [front.index],
+  ]);
+  assert.ok(cuts[2].shape.finisher);
+  assert.ok(cuts[2].shape.damage > cuts[1].shape.damage);
+  assert.equal(Battle.isMounted(state), true);
+});
+
+test('a buffered tap links two mounted chops and then lets the rider recover', () => {
+  const { state, hero } = mountedFrontier();
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .12);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(Battle.act(state, 'skill'), false);
+  step(state, 1.15);
+  assert.equal(state.impactId, 2);
+  assert.equal(hero.action, null);
+  assert.equal(hero.combo, null);
+  assert.equal(Battle.toggleMount(state), true);
+});
+
+test('enemy infantry can still attack and destroy the southwest gate', () => {
+  const state = freezeFrontier();
+  const gate = state.units[state.frontier.armies.ally.gate];
+  const spear = state.units.find(unit => unit.side === 'enemy' && unit.attackingCamp && unit.profile.weapon === 'spear');
+  for (const unit of state.units) if (unit.side === 'ally' && !unit.structure) unit.y = gate.y - 280;
+  gate.hp = 12;
+  Object.assign(spear, { x: gate.x + 170, y: gate.y, action: null });
+
+  step(state, 2);
+  assert.equal(gate.hp, 0);
+  assert.equal(Battle.count(state, 'ally'), 0);
+});
+
+test('a frontier boulder stops walking, dashing, and attacks while leaving room to go around', () => {
+  const state = freezeFrontier();
+  const hero = Battle.player(state);
+  const rival = state.units.find(unit => unit.side === 'enemy');
+  const boulder = state.arena.obstacles.find(obstacle => obstacle.type === 'boulder');
+  const reach = boulder.radius + 19;
+  const start = { x: boulder.x - reach, y: boulder.footprint.y };
+  Object.assign(hero, start, { action: null, facing: 1 });
+  Object.assign(rival, { x: boulder.x + reach, y: start.y });
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .4);
+  assert.equal(rival.hp, rival.maxHp);
+  step(state, .4, { x: 1 });
+  assert.ok(hero.x <= boulder.x - boulder.radius - 11);
+  Object.assign(hero, start);
+  assert.equal(Battle.act(state, 'dash', { x: 1 }), true);
+  step(state, .25);
+  assert.ok(hero.x <= boulder.x - boulder.radius - 11);
+
+  Object.assign(hero, start);
+  step(state, .30, { y: -1 });
+  step(state, .52, { x: 1 });
+  assert.ok(hero.x > boulder.x + boulder.radius);
+});
+
+test('all three frontier boulders block at their bases and leave the ground above them open', () => {
+  const { arena } = Battle.create({ mode: 'frontier' });
+  const boulders = arena.obstacles.filter(obstacle => obstacle.type === 'boulder');
+  assert.equal(boulders.length, 3);
+  for (const boulder of boulders) {
+    const clearance = boulder.radius + 22;
+    const left = { x: boulder.x - clearance, y: boulder.footprint.y };
+    const right = { x: boulder.x + clearance, y: boulder.footprint.y };
+    assert.equal(Frontier.canFight(left, right), false);
+    const blocked = Frontier.travel(left, right.x, right.y, false);
+    assert.ok(blocked.x <= boulder.x - boulder.radius - 11);
+    const lane = boulder.y - boulder.radius * .56;
+    const above = Frontier.travel(left, left.x, lane, false);
+    assert.deepEqual(above, { x: left.x, y: lane });
+    assert.deepEqual(Frontier.travel(above, right.x, lane, false), { x: right.x, y: lane });
+
+    const approach = Frontier.travel({ x: boulder.x, y: lane }, boulder.x, boulder.footprint.y, false);
+    assert.ok(approach.y > lane && approach.y < boulder.footprint.y);
+  }
+  for (const road of arena.roads) assert.equal(Frontier.canFight(road.a, road.b), true);
+});
+
+test('the rider crosses the clear lane just above the central boulder with horizontal input alone', () => {
+  const { state, hero } = mountedFrontier();
+  const boulder = state.arena.obstacles.filter(obstacle => obstacle.type === 'boulder')[1];
+  const lane = boulder.y - boulder.radius * .56;
+  Object.assign(hero, { x: boulder.x - boulder.radius - 27, y: lane });
+  step(state, .42, { x: 1 });
+  assert.ok(hero.x > boulder.x + boulder.radius);
+  assert.equal(hero.y, lane);
+  assert.equal(Battle.isMounted(state), true);
+});
+
+test('a squad dispatched from the east junction to the neutral lookout follows the northwestern branch', () => {
+  const state = freezeFrontier();
+  const soldier = state.units[1];
+  const east = state.arena.roads.find(road => road.main).b;
+  const { supplyPost } = state.arena.camps.at(-1);
+  const lookout = state.frontier.points[supplyPost];
+  Object.assign(soldier, { x: east.x, y: east.y, post: supplyPost, action: null });
+  assert.equal(Frontier.canFight(soldier, lookout), false);
+  let arrived = false;
+  for (let i = 0; i < 36 * 60; i++) {
+    Battle.step(state, 1 / 60);
+    if (Frontier.inPost(lookout, soldier)) {
+      arrived = true;
+      break;
+    }
+  }
+  assert.equal(arrived, true);
+});
+
+test('the commander finisher damages a gate without launching or moving it', () => {
+  const state = freezeFrontier();
+  const gate = state.units[state.frontier.armies.enemy.gate];
+  const hero = Battle.player(state);
+  const { x, y } = gate;
+  Object.assign(hero, { x: x - 110, y, facing: 1, action: null, combo: { stage: 5, left: 1 } });
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .55);
+  assert.ok(gate.hp < gate.maxHp);
+  assert.deepEqual([gate.x, gate.y, gate.reaction], [x, y, null]);
+});
+
+test('contested flags pause supply and each owned flag earns its configured grain', () => {
+  const state = freezeFrontier();
+  const [keep, first, second] = state.frontier.points;
+  const hero = Battle.player(state);
+  const red = state.units.filter(unit => unit.side === 'enemy');
+  const third = state.units.find(unit => unit.side === 'third');
+  const home = { x: third.x, y: third.y };
+  Object.assign(hero, { x: keep.x, y: keep.y });
+  Object.assign(red[0], { x: first.x, y: first.y });
+  Object.assign(red[1], { x: second.x, y: second.y });
+  step(state, 1);
+  assert.equal(keep.owner, null);
+  const before = keep.held;
+  Object.assign(third, { x: keep.x + 57, y: keep.y });
+  step(state, .8);
+  assert.ok(keep.contested);
+  assert.equal(keep.held, before);
+  assert.equal(first.owner, 'enemy');
+  assert.equal(second.owner, 'enemy');
+  Object.assign(third, home);
+  step(state, .6);
+  assert.equal(keep.owner, 'ally');
+  const { ally, enemy } = state.frontier.armies;
+  const beforeAlly = ally.grain;
+  const beforeEnemy = enemy.grain;
+  step(state, 1);
+  assert.ok(Math.abs(ally.grain - beforeAlly - .62 - keep.rate) < .001);
+  assert.ok(Math.abs(enemy.grain - beforeEnemy - .62 - first.rate - second.rate) < .001);
+
+  Object.assign(third, { x: keep.x + 57, y: keep.y });
+  const heldGrain = ally.grain;
+  step(state, .5);
+  assert.ok(ally.grain - heldGrain < .4);
+  assert.equal(keep.owner, 'ally');
+});
+
+test('a rider captures the depot from within its visible yard and cues once on takeover', () => {
+  const { state, hero } = mountedFrontier();
+  const post = state.frontier.points[hero.camp.supplyPost];
+  Object.assign(hero, { x: post.x, y: post.y + post.halfDepth + 6 });
+  step(state, 1.6);
+  assert.equal(post.held, 0);
+  assert.equal(post.owner, null);
+
+  const corner = { x: post.x + post.halfWidth - 2, y: post.y + post.halfDepth - 2 };
+  assert.equal(Frontier.inPost(post, corner), false);
+  assert.ok(Frontier.postOutline(post).every(([x, y]) => Frontier.inPost(post, { x, y })));
+  Object.assign(hero, { x: post.x, y: post.y + post.halfDepth - 3 });
+  step(state, 1);
+  assert.equal(post.claimant, 'ally');
+  assert.equal(post.owner, null);
+  const enemy = ridingTarget(state, 0, post.x + 55, post.y);
+  const held = post.held;
+  step(state, .75);
+  assert.equal(post.contested, true);
+  assert.equal(post.held, held);
+  enemy.hp = 0;
+  step(state, .53);
+  assert.equal(post.owner, 'ally');
+  assert.equal(post.claimant, null);
+  const captures = state.effects.filter(effect => effect.cue === 'capture');
+  assert.deepEqual(captures.map(({ name, side, cheered }) => [name, side, cheered]), [['白杨屯', 'ally', false]]);
+  step(state, .6);
+  assert.deepEqual(state.effects.filter(effect => effect.cue === 'capture').map(effect => effect.id),
+    captures.map(effect => effect.id));
+});
+
+test('idle allies salute the capture and break off immediately when a hostile approaches', () => {
+  const state = freezeFrontier();
+  const post = state.frontier.points[state.arena.camps[0].supplyPost];
+  const [hero, soldier, busy] = state.units.filter(unit => unit.side === 'ally' && !unit.structure);
+  const enemy = state.units.find(unit => unit.side === 'enemy' && !unit.structure);
+  Object.assign(hero, { x: post.x - 60, y: post.y });
+  Object.assign(soldier, { x: post.x + 65, y: post.y, action: null, facing: -1 });
+  Object.assign(busy, { x: post.x - 10, y: post.y });
+  Object.assign(post, { claimant: 'ally', held: Frontier.CAPTURE_TIME - .01 });
+  Battle.step(state, .02);
+  assert.equal(post.owner, 'ally');
+  assert.equal(state.effects.find(effect => effect.cue === 'capture').cheered, true);
+  assert.ok(soldier.captureSalute);
+  assert.equal(busy.captureSalute, undefined);
+  assert.equal(hero.captureSalute, undefined);
+  step(state, .50);
+  assert.equal(soldier.facing, 1);
+  assert.ok(soldier.captureSalute);
+
+  Object.assign(enemy, { x: post.x + post.halfWidth + 22, y: post.y });
+  Battle.step(state, .02);
+  assert.equal(soldier.captureSalute, null);
+  assert.ok(soldier.action || soldier.moving);
+});
+
+test('an allied capture cues its first visible grain receipt once, after any contest clears', () => {
+  const state = freezeFrontier();
+  const post = state.frontier.points[state.arena.camps[0].supplyPost];
+  const hero = Battle.player(state);
+  const enemy = state.units.find(unit => unit.side === 'enemy' && !unit.structure);
+  const army = state.frontier.armies.ally;
+  const receipts = () => state.effects.filter(effect => effect.cue === 'capture-supply');
+  Object.assign(hero, { x: post.x, y: post.y });
+  Object.assign(post, { claimant: 'ally', held: Frontier.CAPTURE_TIME - .01 });
+  army.grain = 20.05;
+  Battle.step(state, .02);
+  assert.equal(post.owner, 'ally');
+  assert.equal(post.awaitingSupply, true);
+  assert.equal(receipts().length, 0);
+
+  Object.assign(enemy, { x: post.x + 55, y: post.y });
+  army.grain = 20.99;
+  Battle.step(state, .05);
+  assert.equal(Math.floor(army.grain), 21);
+  assert.equal(receipts().length, 0);
+  assert.equal(post.awaitingSupply, true);
+
+  enemy.hp = 0;
+  army.grain = 21.99;
+  Battle.step(state, .05);
+  assert.equal(Math.floor(army.grain), 22);
+  assert.equal(receipts().length, 1);
+  assert.equal(post.awaitingSupply, false);
+  const cueId = state.cueId;
+  step(state, 1);
+  assert.equal(state.cueId, cueId);
+});
+
+test('雁回关 keeps fighting after four minutes and settles at fifteen by gate health', () => {
+  const limit = 15 * 60;
+  for (const [health, expected] of [
+    [{ ally: 7, enemy: 10, third: 17, fourth: 21 }, 'fourth'],
+    [{ ally: 14, enemy: 4, third: 10, fourth: 14 }, null],
+  ]) {
+    const state = freezeFrontier();
+    for (const [side, hp] of Object.entries(health)) state.units[state.frontier.armies[side].gate].hp = hp;
+    state.time = 4 * 60 - 1 / 60;
+    step(state, 1 / 60);
+    assert.equal(state.phase, 'fighting');
+
+    // Frame additions may land slightly below the limit on the final tick.
+    state.time = limit - 2 / 60 - 1e-9;
+    step(state, 1 / 60);
+    assert.equal(state.phase, 'fighting');
+    step(state, 1 / 60);
+    assert.equal(state.time, limit);
+    assert.equal(state.winner, expected);
+    assert.equal(state.phase, expected ? 'defeat' : 'draw');
+  }
+});
+
+test('recruitment costs grain, spawns at the friendly gate and respects the army cap', () => {
+  const state = freezeFrontier();
+  const { ally } = state.frontier.armies;
+  assert.equal(Battle.reinforce(state), true);
+  assert.equal(ally.grain, 0);
+  assert.equal(Battle.count(state, 'ally'), 21);
+  assert.equal(Battle.reinforce(state), false);
+  const gate = state.units[ally.gate];
+  assert.ok(state.units.slice(-3).every(unit => unit.side === 'ally' && Math.hypot(unit.x - gate.x, unit.y - gate.y) < 250));
+  ally.grain = Frontier.RECRUIT_COST * 11;
+  for (let i = 0; i < 9; i++) assert.equal(Battle.reinforce(state), true);
+  assert.equal(Battle.count(state, 'ally'), 48);
+  assert.equal(Battle.reinforce(state), true);
+  assert.equal(Battle.count(state, 'ally'), 50);
+  assert.equal(Battle.reinforce(state), false);
+  ally.recruitAt = 0;
+  assert.equal(Battle.reinforce(state, 'ally', true), false);
+  assert.equal(ally.grain, Frontier.RECRUIT_COST);
+  gate.hp = 0;
+  assert.equal(Battle.reinforce(state), false);
+});
+
+test('a destroyed gate removes its own garrison and the last standing gate wins', () => {
+  const state = freezeFrontier();
+  const { enemy, third, fourth } = state.frontier.armies;
+  const gate = state.units[enemy.gate];
+  const hero = Battle.player(state);
+  Object.assign(hero, { x: gate.x + 95, y: gate.y, facing: -1, action: null });
+  gate.hp = 1;
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .35);
+  assert.equal(gate.hp, 0);
+  assert.equal(Battle.count(state, 'enemy'), 0);
+  assert.equal(state.phase, 'fighting');
+  state.units[third.gate].hp = 0;
+  step(state, 1 / 60);
+  assert.equal(state.phase, 'fighting');
+  state.units[fourth.gate].hp = 0;
+  step(state, 1 / 60);
+  assert.equal(state.phase, 'victory');
+  assert.equal(state.winner, 'ally');
+});
+
+test('雁回关 hands control to the infantry and resolves the surviving army after the player is eliminated', () => {
+  const state = Battle.create({ mode: 'frontier' });
+  Battle.begin(state);
+  Battle.player(state).hp = 0;
+  step(state, 1 / 60);
+  assert.equal(Battle.player(state).side, 'ally');
+  assert.ok(Battle.player(state).hp > 0);
+  assert.notEqual(state.selected, 0);
+
+  for (const unit of state.units) if (unit.side === 'ally') unit.hp = 0;
+  step(state, 1 / 60);
+  assert.equal(state.phase, 'fighting');
+  assert.equal(state.winner, null);
+  assert.equal(Battle.act(state, 'attack'), false);
+
+  for (const unit of state.units) if (unit.side === 'enemy') unit.hp = 0;
+  step(state, 1 / 60);
+  assert.equal(state.phase, 'fighting');
+  for (const unit of state.units) if (unit.side === 'third') unit.hp = 0;
+  step(state, 1 / 60);
+  assert.equal(state.phase, 'defeat');
+  assert.equal(state.winner, 'fourth');
+  const next = Battle.create({ mode: 'frontier' });
+  assert.equal(next.phase, 'ready');
+  assert.equal(next.winner, null);
+  assert.deepEqual(next.arena.camps.map(({ side }) => Battle.count(next, side)), [18, 18, 18, 18]);
+});
+
+test('the ford deploys every mode on dry sand and contains walking, dash and knockback at the bank', () => {
+  for (const mode of ['battle', 'duel', 'dummy', 'commander']) {
+    const state = Battle.create({ mode, arena: 'ford' });
+    assert.equal(state.arena.id, 'ford');
+    assert.ok(state.units.every(unit => onDrySand(unit, state.arena.field.outline)));
+  }
+  assert.equal(Battle.create({ arena: 'missing' }).arena.id, 'plain');
+
+  const state = Battle.create({ arena: 'ford', mode: 'dummy' });
+  const hero = Battle.player(state);
+  const { outline } = state.arena.field;
+  Battle.begin(state);
+  Object.assign(hero, { x: 960, y: 474 });
+  step(state, 1, { x: 1, y: 1 });
+  assert.ok(hero.x > 1050 && hero.y < 480);
+  assert.ok(onDrySand(hero, outline));
+  assert.equal(Battle.act(state, 'dash', { x: 1, y: 1 }), true);
+  step(state, .22);
+  assert.ok(onDrySand(hero, outline));
+  Object.assign(hero, { knockX: 640, knockY: 380 });
+  step(state, .25);
+  assert.ok(onDrySand(hero, outline));
+});
+
+test('the ford clips a horizontal lunge at the bank without changing its depth', () => {
+  const state = Battle.create({ arena: 'ford', mode: 'dummy' });
+  const hero = Battle.player(state);
+  Object.assign(hero, { x: 1160, y: 435 });
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'skill', { x: 1, y: 1 }), true);
+  const end = Battle.area(hero);
+  const bankX = 1257 - 125 * (435 - 416) / (460 - 416);
+  assert.ok(Math.abs(end.endX - bankX) < 1e-6);
+  assert.equal(end.endY, 435);
+  step(state, hero.action.left);
+  assert.ok(Math.abs(hero.x - bankX) < 1e-6);
+  assert.equal(hero.y, 435);
+  assert.ok(onDrySand(hero, state.arena.field.outline));
+});
+
+test('the ford raid opens each stretch after its soldiers fall and wins at the exit', () => {
+  const state = Battle.create({ mode: 'raid' });
+  const hero = Battle.player(state);
+  assert.ok(state.arena.width > Battle.WIDTH);
+  assert.equal(hero.profile.role, 'commander');
+  assert.equal(state.units.length, 1);
+  Battle.begin(state);
+  step(state, .2);
+  assert.equal(state.phase, 'fighting');
+  assert.equal(Battle.count(state, 'enemy'), 0);
+
+  for (const [index, wave] of state.arena.waves.entries()) {
+    for (let frame = 0; frame < 120 && !state.raid.engaged; frame++) {
+      Battle.step(state, 1 / 60, { x: 1 });
+    }
+    assert.equal(state.raid.wave, index);
+    assert.ok(state.raid.engaged);
+    const soldiers = state.units.filter(unit => unit.side === 'enemy' && unit.hp > 0);
+    assert.equal(soldiers.length, wave.troops.length);
+    for (const soldier of soldiers) soldier.stagger = 10;
+    step(state, 2, { x: 1 });
+    assert.ok(hero.x <= wave.stop);
+    assert.equal(Battle.act(state, 'dash', { x: 1 }), true);
+    step(state, .22);
+    assert.ok(hero.x <= wave.stop);
+    hero.dashCooldown = 0;
+
+    for (const soldier of soldiers) soldier.hp = 0;
+    step(state, .08);
+    assert.equal(state.raid.wave, index + 1);
+    assert.equal(state.phase, 'fighting');
+    assert.equal(Battle.count(state, 'enemy'), 0);
+    step(state, .15, { x: -1 });
+    assert.equal(Battle.count(state, 'enemy'), 0);
+  }
+
+  step(state, 1, { x: 1 });
+  assert.ok(hero.x >= state.arena.finishX);
+  assert.equal(state.phase, 'victory');
+  const retry = Battle.create({ mode: 'raid' });
+  assert.equal(retry.phase, 'ready');
+  assert.deepEqual(retry.raid, { wave: 0, engaged: false, medicineTaken: false });
+  assert.equal(retry.units.length, 1);
+});
+
+test('the ford raid ends in defeat if the commander falls between waves', () => {
+  const state = Battle.create({ mode: 'raid' });
+  Battle.begin(state);
+  Battle.player(state).hp = 0;
+  step(state, .03, { x: 1 });
+  assert.equal(state.phase, 'defeat');
+});
+
+test('the commander carries one dose, bandages for 1.2 seconds at a slow walk, and caps the heal at full health', () => {
+  const state = Battle.create({ mode: 'raid' });
+  const hero = Battle.player(state);
+  const startX = hero.x;
+  assert.equal(hero.medicine.carried, true);
+  assert.equal(Battle.bandage(state), false);
+  Battle.begin(state);
+  assert.equal(Battle.bandage(state), false);
+  hero.hp = 720;
+  assert.equal(Battle.bandage(state), true);
+  assert.equal(Battle.bandage(state), false);
+  step(state, 1, { x: 1 });
+  assert.ok(Math.abs(hero.x - startX - hero.profile.speed * .40) < 1e-8);
+  assert.equal(hero.hp, 720);
+  assert.equal(hero.medicine.carried, true);
+  step(state, .2);
+  assert.equal(hero.hp, 1170);
+  assert.equal(hero.medicine.carried, false);
+  assert.equal(Battle.bandage(state), false);
+  assert.ok(state.effects.some(effect => effect.type === 'number' && effect.amount === 450));
+
+  hero.hp = 1750;
+  hero.medicine.carried = true;
+  assert.equal(Battle.bandage(state), true);
+  step(state, 1.2);
+  assert.equal(hero.hp, hero.maxHp);
+  assert.ok(state.effects.some(effect => effect.type === 'number' && effect.amount === 50));
+});
+
+test('a hit on the last bandage frame and starting an action cancel treatment without spending the dose', () => {
+  const state = Battle.create({ mode: 'raid' });
+  const hero = Battle.player(state);
+  Battle.begin(state);
+  hero.hp = 1000;
+  for (const kind of ['attack', 'skill', 'dash', 'jump']) {
+    assert.equal(Battle.bandage(state), true);
+    assert.equal(Battle.act(state, kind), true);
+    assert.equal(hero.medicine.bandageLeft, 0);
+    assert.equal(hero.medicine.carried, true);
+    step(state, 1.5);
+    assert.equal(hero.hp, 1000);
+  }
+  hero.x = 400;
+  step(state, 1 / 60);
+  const [, attacker, bystander] = state.units;
+  attacker.action = bystander.action = { hit: true, left: 3 };
+  assert.equal(Battle.bandage(state), true);
+  step(state, 71 / 60);
+  Object.assign(attacker, { x: hero.x + 72, y: hero.y, facing: -1,
+    action: { kind: 'attack', attackStage: 1, x: hero.x + 72, y: hero.y, dx: -1, dy: 0,
+      windup: .2, left: 1 / 60, recovery: .16, hit: false } });
+  step(state, 1 / 60);
+  assert.equal(hero.hp, 938);
+  assert.equal(hero.medicine.bandageLeft, 0);
+  assert.equal(hero.medicine.carried, true);
+});
+
+test('the ford provides one optional dose after the second wave and a retry starts with fresh supplies', () => {
+  const state = Battle.create({ mode: 'raid' });
+  const hero = Battle.player(state);
+  const cache = state.arena.medicineCache;
+  Battle.begin(state);
+  hero.hp = 900;
+  assert.equal(Battle.bandage(state), true);
+  step(state, 1.2);
+  for (const wave of state.arena.waves.slice(0, 2)) {
+    hero.x = wave.trigger;
+    step(state, 1 / 60);
+    assert.ok(state.raid.engaged);
+    if (state.raid.wave === 1) {
+      hero.x = wave.stop;
+      step(state, 1 / 60);
+      assert.equal(hero.medicine.carried, false);
+    }
+    for (const enemy of state.units.slice(1)) enemy.hp = 0;
+    step(state, 1 / 60);
+  }
+  assert.equal(state.raid.wave, 2);
+  assert.equal(hero.hp, 1350);
+  Object.assign(hero, { x: cache.x, y: cache.y });
+  step(state, 1 / 60);
+  assert.equal(hero.medicine.carried, true);
+  assert.equal(state.raid.medicineTaken, true);
+  assert.equal(Battle.bandage(state), true);
+  step(state, 1.2);
+  assert.equal(hero.medicine.carried, false);
+  const retry = Battle.create({ mode: 'raid' });
+  assert.equal(Battle.player(retry).medicine.carried, true);
+  assert.equal(retry.raid.medicineTaken, false);
+});
+
+test('frontier medicine is picked up at safe owned posts and restocks per post across changes of ownership', () => {
+  const state = freezeFrontier();
+  const hero = Battle.player(state);
+  const post = state.frontier.points[hero.camp.supplyPost];
+  const other = state.frontier.points[hero.camp.forwardPost];
+  const enemy = state.units.find(unit => unit.side === 'enemy' && !unit.structure);
+  const home = { x: enemy.x, y: enemy.y };
+  Object.assign(hero, { x: post.x, y: post.y, action: null });
+  hero.medicine.carried = false;
+  step(state, 1);
+  assert.equal(hero.medicine.carried, false);
+  Object.assign(enemy, { x: post.x + 70, y: post.y });
+  step(state, .6);
+  assert.equal(hero.medicine.carried, false);
+  Object.assign(enemy, home);
+  step(state, .5);
+  assert.equal(post.owner, 'ally');
+  assert.equal(hero.medicine.carried, true);
+  const restockAt = post.medicineRestockAt;
+  assert.ok(Math.abs(restockAt - state.time - 120) < .05);
+  assert.equal(other.medicineRestockAt, 0);
+
+  hero.medicine.carried = false;
+  hero.x = post.x - post.halfWidth - 50;
+  Object.assign(enemy, { x: post.x + 70, y: post.y });
+  step(state, 1.5);
+  assert.equal(post.owner, 'enemy');
+  Object.assign(enemy, home);
+  hero.x = post.x;
+  step(state, 1.5);
+  assert.equal(post.owner, 'ally');
+  assert.equal(post.medicineRestockAt, restockAt);
+  assert.equal(hero.medicine.carried, false);
+  state.time = restockAt - 2 / 60;
+  step(state, 1 / 60);
+  assert.equal(hero.medicine.carried, false);
+  step(state, 1 / 60);
+  assert.equal(hero.medicine.carried, true);
+
+  hero.hp = 0;
+  step(state, 1 / 60);
+  assert.notEqual(Battle.player(state), hero);
+  assert.equal(Battle.bandage(state), false);
+});
+
+test('the southwest aid tent is reachable and resets its two-second wait when the commander moves or attacks', () => {
+  const state = freezeFrontier();
+  const hero = Battle.player(state);
+  const tent = state.arena.aidStation;
+  assert.deepEqual(Frontier.travel(hero, tent.x, tent.y), { x: tent.x, y: tent.y });
+  Object.assign(hero, { x: tent.x, y: tent.y, action: null, hp: 360 });
+  hero.medicine.carried = false;
+  step(state, 1);
+  step(state, 1 / 60, { x: 1 });
+  assert.equal(hero.medicine.campTime, 0);
+  step(state, 1);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(hero.medicine.campTime, 0);
+  while (hero.action) step(state, 1 / 60);
+  step(state, 1.9);
+  assert.equal(hero.hp, 360);
+  assert.equal(hero.medicine.carried, false);
+  step(state, 1.1);
+  assert.equal(hero.medicine.carried, true);
+  assert.ok(hero.hp >= 540 && hero.hp <= 543);
+  step(state, 7);
+  assert.equal(hero.hp, hero.maxHp);
+});
+
+test('medicine is unavailable while mounted and in modes outside the raid and frontier', () => {
+  const { state, hero } = mountedFrontier();
+  hero.hp = 900;
+  assert.equal(Battle.bandage(state), false);
+  assert.equal(Battle.toggleMount(state), true);
+  assert.equal(Battle.bandage(state), true);
+  for (const mode of ['battle', 'duel', 'commander', 'dummy']) {
+    const other = Battle.create({ mode, player: 'commander' });
+    Battle.begin(other);
+    Battle.player(other).hp -= 100;
+    assert.equal(Battle.bandage(other), false);
+  }
+});
+
+test('dummy practice supports repeated full commander combos against one stationary target', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const [hero, dummy] = state.units;
+  assert.equal(hero.profile.role, 'commander');
+  assert.ok(dummy.dummy);
+  const anchor = [dummy.x, dummy.y];
+  hero.x = dummy.x - 100;
+  dummy.hp = 100;
+  Battle.begin(state);
+  const releases = new Map();
+  for (let frame = 0; frame < 360; frame++) {
+    Battle.step(state, 1 / 60, { attack: true });
+    for (const effect of impacts(state)) {
+      if (effect.hits) releases.set(effect.id, effect.attackStage);
+    }
+  }
+  assert.deepEqual([...releases.values()].slice(0, 10), [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]);
+  assert.ok(dummy.hp > 100);
+  assert.equal(state.phase, 'fighting');
+  assert.deepEqual([dummy.x, dummy.y], anchor);
+});
+
+test('holding 摇枪花 walks at reduced speed without turning and hits once per revolution', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const [hero, dummy] = state.units;
+  Battle.begin(state);
+  dummy.x = hero.x + 90;
+  const startX = hero.x;
+  const startY = hero.y;
+  const held = { flourish: true };
+  const { damage, moveScale } = hero.profile.flourish;
+  Battle.setFlourish(state, true);
+  Battle.turn(state, -1);
+  step(state, .05, { ...held, x: -1 });
+  assert.equal(hero.facing, 1);
+  assert.ok(Math.abs(hero.x - (startX - hero.profile.speed * moveScale * .05)) < .001);
+  step(state, .05, { ...held, y: 1 });
+  assert.ok(Math.abs(hero.y - (startY + hero.profile.speed * moveScale * .05)) < .001);
+  assert.equal(dummy.hp, dummy.maxHp);
+  step(state, .75, held);
+  assert.equal(dummy.hp, dummy.maxHp - 2 * damage);
+  assert.equal(dummy.stagger, 0);
+  assert.equal(dummy.reaction, null);
+  step(state, 4.2, held);
+  assert.ok(hero.flourish);
+  assert.equal(dummy.hp, dummy.maxHp - 12 * damage);
+  assert.equal(Battle.act(state, 'attack'), false);
+  Battle.setFlourish(state, false);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(hero.action.attackStage, 1);
+});
+
+function incomingStrike({ behind = false, depth = 0, distance = 82, kind = 'attack', stage = 1, soldier = 1 } = {}) {
+  const state = Battle.create({ mode: 'commander' });
+  Battle.begin(state);
+  const [hero] = state.units;
+  for (const enemy of state.units.slice(1)) enemy.action = { hit: true, left: 100 };
+  const source = state.units[soldier];
+  const dx = behind ? 1 : -1;
+  source.x = hero.x - dx * distance;
+  source.y = hero.y + depth;
+  source.action = { kind, attackStage: kind === 'skill' ? 0 : stage, dx, dy: 0,
+    x: source.x, y: source.y, windup: .2, recovery: .2, left: 0, hit: false };
+  step(state, 1 / 60, { flourish: true });
+  return { state, hero, contact: impacts(state).find(effect => effect.source === soldier).contacts[0] };
+}
+
+test('摇枪花 blocks frontal ordinary strikes without taking damage and leaves the flanks open', () => {
+  for (const attack of [{}, { stage: 2 }, { soldier: 2 }, { soldier: 2, stage: 2 }]) {
+    const { hero, contact } = incomingStrike(attack);
+    assert.equal(hero.hp, hero.maxHp);
+    assert.equal(hero.stagger, 0);
+    assert.equal(hero.knockX, 0);
+    assert.ok(hero.flourish);
+    assert.equal(contact.flourishBlock, true);
+    assert.equal(contact.amount, 0);
+  }
+  for (const attack of [{ behind: true }, { depth: 27, distance: 12 }]) {
+    const { hero, contact } = incomingStrike(attack);
+    assert.equal(hero.hp, hero.maxHp - 62);
+    assert.equal(contact.guarded, false);
+  }
+});
+
+test('heavy attacks break 摇枪花 and a held key resumes only after the stagger', () => {
+  for (const attack of [{ stage: 3 }, { kind: 'skill' }, { kind: 'skill', soldier: 2 }]) {
+    const { state, hero, contact } = incomingStrike(attack);
+    assert.ok(hero.hp < hero.maxHp);
+    assert.ok(hero.stagger >= .34);
+    assert.equal(hero.flourish, null);
+    assert.equal(contact.guarded, false);
+    step(state, .15, { flourish: true });
+    assert.equal(hero.flourish, null);
+    step(state, .5, { flourish: true });
+    assert.ok(hero.flourish);
+    Battle.clearInput(state);
+    assert.equal(hero.flourish, null);
+    assert.equal(Battle.act(state, 'dash'), true);
+  }
+});
+
+test('摇枪花 requires a grounded white-robed commander and never starts after input is released', () => {
+  const ordinary = Battle.create();
+  Battle.begin(ordinary);
+  step(ordinary, .5, { flourish: true });
+  assert.equal(Battle.player(ordinary).flourish, null);
+
+  const state = Battle.create({ mode: 'raid' });
+  const hero = Battle.player(state);
+  step(state, .5, { flourish: true });
+  assert.equal(hero.flourish, null);
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'jump'), true);
+  step(state, .2, { flourish: true });
+  assert.equal(hero.flourish, null);
+  step(state, .5);
+  assert.equal(hero.flourish, null);
+  step(state, 1 / 60, { flourish: true });
+  assert.ok(hero.flourish);
+  step(state, 1 / 60);
+  assert.equal(hero.flourish, null);
+  assert.equal(Battle.act(state, 'skill'), true);
+});
+
+test('the commander can jump, dive on an air attack, and hit only on landing', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const [hero, dummy] = state.units;
+  hero.x = dummy.x - 110;
+  hero.combo = { stage: 3, left: .30 };
+  assert.equal(Battle.act(state, 'jump'), false);
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'jump'), true);
+  assert.equal(hero.combo, null);
+  assert.equal(Battle.act(state, 'jump'), false);
+  assert.equal(Battle.act(state, 'dash'), false);
+  step(state, .20, { attack: true });
+  assert.equal(hero.action, null);
+  const height = Battle.jumpHeight(hero.jump);
+  assert.ok(height > 40);
+
+  const hp = dummy.hp;
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.ok(hero.action.aerial);
+  assert.ok(hero.action.windup < .23);
+  assert.equal(Battle.jumpHeight(hero.jump), height);
+  const x = hero.x;
+  step(state, .07, { x: -1 });
+  assert.ok(Battle.jumpHeight(hero.jump) < height);
+  assert.equal(dummy.hp, hp);
+  assert.equal(hero.x, x);
+  assert.equal(hero.action.dx, 1);
+  while (!hero.action.hit) Battle.step(state, 1 / 60);
+  const [landing] = impacts(state);
+  assert.equal(hero.jump, null);
+  assert.equal(Battle.jumpHeight(hero.jump), 0);
+  assert.equal(landing.shape.name, '空中下劈');
+  assert.equal(landing.hits, 1);
+  assert.equal(dummy.hp, hp - landing.shape.damage);
+  step(state, .33);
+  assert.equal(dummy.hp, hp - landing.shape.damage);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(hero.action.attackStage, 1);
+});
+
+test('a commander attack on the same frame as takeoff rises and hits on landing', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const [hero, dummy] = state.units;
+  hero.x = dummy.x + 110;
+  const x = hero.x;
+  const hp = dummy.hp;
+  Battle.begin(state);
+
+  assert.equal(Battle.act(state, 'jump', { x: -1 }), true);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.ok(hero.action.aerial);
+  assert.equal(Battle.jumpHeight(hero.jump), 0);
+
+  step(state, .05);
+  assert.ok(Battle.jumpHeight(hero.jump) > 15);
+  assert.ok(hero.x < x);
+  assert.equal(dummy.hp, hp);
+  assert.deepEqual(impacts(state), []);
+
+  step(state, .08);
+  assert.equal(hero.jump, null);
+  const [landing] = impacts(state);
+  assert.equal(landing.shape.name, '空中下劈');
+  assert.equal(dummy.hp, hp - landing.shape.damage);
+});
+
+test('a moving jump carries its direction into the dive and strikes from the landing point', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const [hero, dummy] = state.units;
+  hero.x = dummy.x - 190;
+  hero.y = dummy.y - 30;
+  const hp = dummy.hp;
+  const dt = 1 / 60;
+  Battle.begin(state);
+  Battle.act(state, 'jump');
+  step(state, .10, { x: 1, y: 1 });
+  const before = { x: hero.x, y: hero.y };
+  const runSpeed = hero.profile.speed * .72 / Math.SQRT2;
+  assert.equal(Battle.act(state, 'attack', { x: -1, y: -1 }), true);
+  assert.ok(dummy.x - before.x > Battle.area(hero).range);
+
+  Battle.step(state, dt, { x: -1, y: -1 });
+  const firstStride = hero.x - before.x;
+  assert.ok(Math.abs(firstStride / dt - runSpeed) < .5);
+  assert.ok(hero.y > before.y);
+  assert.equal(dummy.hp, hp);
+  assert.equal(hero.action.dx, 1);
+
+  step(state, .10, { x: -1, y: -1 });
+  const nearLanding = hero.x;
+  Battle.step(state, dt, { x: -1, y: -1 });
+  assert.ok(hero.x > nearLanding && hero.x - nearLanding < firstStride);
+  step(state, .10, { x: -1, y: -1 });
+  const [landing] = impacts(state);
+  assert.equal(hero.jump, null);
+  assert.deepEqual([landing.x, landing.y], [hero.x, hero.y]);
+  assert.equal(dummy.hp, hp - landing.shape.damage);
+  assert.ok(hero.x > before.x && hero.y > before.y);
+});
+
+test('the commander can steer a normal jump and land without striking', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const hero = Battle.player(state);
+  Battle.begin(state);
+  const x = hero.x;
+  assert.equal(Battle.act(state, 'jump'), true);
+  step(state, .22, { x: -1 });
+  assert.ok(hero.x < x);
+  assert.ok(Battle.jumpHeight(hero.jump) > 0);
+  step(state, .40);
+  assert.equal(hero.jump, null);
+  assert.equal(hero.action, null);
+  assert.deepEqual(impacts(state), []);
+
+  const spearman = Battle.create({ mode: 'dummy' });
+  Battle.begin(spearman);
+  assert.equal(Battle.act(spearman, 'jump'), false);
+  assert.equal(Battle.act(spearman, 'dash'), true);
+});
+
+test('the commander can adjust depth during an attack while the strike stays horizontal', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander' });
+  const [hero, dummy] = state.units;
+  hero.x = dummy.x - 120;
+  hero.y = dummy.y - 59;
+  const start = { x: hero.x, y: hero.y };
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .05, { x: 1 });
+  assert.ok(hero.x < start.x + 1);
+  assert.equal(hero.y, start.y);
+  assert.equal(hero.moving, false);
+
+  step(state, .10, { x: 1, y: 1 });
+  assert.ok(hero.y > start.y + 10 && hero.y < start.y + 12);
+  assert.equal(hero.action.hit, false);
+  assert.equal(hero.action.y, hero.y);
+  assert.ok(hero.moving);
+  step(state, hero.action.left, { x: 1, y: 1 });
+  const [impact] = impacts(state);
+  assert.deepEqual([impact.x, impact.y, impact.dx, impact.dy, impact.hits], [hero.x, hero.y, 1, 0, 1]);
+  assert.ok(Math.abs(impact.x - start.x - 12) < 1e-6);
+
+  step(state, .05, { x: -1, y: -1 });
+  assert.ok(hero.y < impact.y - 5);
+  assert.equal(hero.x, impact.x);
+  assert.equal(hero.action.hit, true);
+  assert.equal(hero.action.dx, 1);
+  assert.equal(hero.facing, -1);
+});
+
+test('the commander stops at a sloped bank during an attack without drifting sideways', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'commander', arena: 'ford' });
+  const hero = Battle.player(state);
+  Object.assign(hero, { x: 1050, y: 480, combo: { stage: 2, left: .30 } });
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .10, { y: 1 });
+  assert.equal(hero.x, 1050);
+  assert.ok(Math.abs(hero.y - (496 - 36 * (1050 - 1001) / (1132 - 1001))) < 1e-6);
+  assert.ok(onDrySand(hero, state.arena.field.outline));
+});
+
+test('the commander buffers the spin into a forward landing strike and launches enemies with the last sweep', () => {
+  const state = Battle.create({ mode: 'commander' });
+  Battle.begin(state);
+  const hero = Battle.player(state);
+  const soldiers = state.units.slice(1);
+  assert.equal(soldiers.length, 6);
+  for (const soldier of soldiers) soldier.stagger = 10;
+  soldiers[0].hp = soldiers[0].maxHp = 1000;
+  soldiers[0].y = hero.y;
+  soldiers[1].y = hero.y + 35;
+  soldiers[1].guard = 10;
+  Object.assign(soldiers[2], { x: 750, y: 365 });
+  Object.assign(soldiers[3], { x: 795, y: 540 });
+  Object.assign(soldiers[4], { x: 814, y: 380 });
+  soldiers[5].x = hero.x - 70;
+  soldiers[5].y = hero.y;
+  const releases = [];
+  let fourthStart;
+  let thirdHit;
+  Battle.act(state, 'attack', { x: 1, y: 0 });
+  for (let i = 0; i < 180; i++) {
+    if (hero.action && hero.action.attackStage < 5) Battle.act(state, 'attack', { x: 1, y: 0 });
+    Battle.step(state, 1 / 60);
+    if (hero.action?.attackStage === 4 && fourthStart === undefined) fourthStart = state.time;
+    for (const effect of impacts(state)) {
+      if (effect.source !== hero.index || releases.includes(effect)) continue;
+      releases.push(effect);
+      if (effect.attackStage === 3) thirdHit = state.time;
+      if (effect.attackStage === 4) assert.ok(soldiers.every(soldier => !soldier.reaction?.lift));
+    }
+    if (releases.length === 5) break;
+  }
+  assert.deepEqual(releases.map(e => e.attackStage), [1, 2, 3, 4, 5]);
+  assert.deepEqual(releases.map(e => e.shape.name), ['踏步斜扫', '贴地回枪', '回身旋扫', '腾空砸地', '踏地横抡']);
+  const hits = (stage, soldier) => releases[stage - 1].contacts.some(c => c.target === soldier.index);
+  assert.ok(hits(1, soldiers[0]) && !hits(1, soldiers[3]));
+  assert.ok(!hits(1, soldiers[4]) && hits(2, soldiers[4]));
+  assert.ok(!hits(2, soldiers[2]) && hits(3, soldiers[2]));
+  assert.ok(fourthStart - thirdHit > 0 && fourthStart - thirdHit < .10);
+  assert.ok(releases[3].shape.slam && hits(4, soldiers[1]));
+  assert.ok(releases[3].x > releases[2].x + 40);
+  assert.equal(releases[4].x, releases[3].x);
+  assert.ok(hits(5, soldiers[0]));
+  for (const soldier of [soldiers[3], soldiers[5]]) {
+    assert.equal(soldier.hp, soldier.maxHp);
+  }
+  assert.ok(releases[4].shape.finisher);
+  assert.equal(soldiers[1].reaction.lift, undefined);
+  const struck = soldiers[0];
+  const contactX = struck.x;
+  step(state, .25);
+  assert.ok(struck.x > contactX + 28);
+  assert.ok(Battle.airHeight(struck.reaction) > 30);
+  step(state, .30);
+  assert.equal(Battle.airHeight(struck.reaction), 0);
+  assert.ok(releases[4].shape.damage > releases[3].shape.damage * 2);
+});
+
+test('player attacks and skills keep their horizontal facing without tracking a target behind them', () => {
+  for (const role of ['spear', 'shield', 'commander']) {
+    for (const kind of role === 'commander' ? ['attack'] : ['attack', 'skill']) {
+      const state = Battle.create({ mode: 'dummy', player: role });
+      const [source, dummy] = state.units;
+      source.x = dummy.x + 100;
+      Battle.begin(state);
+      step(state, .05, { y: -1 });
+      assert.equal(Battle.act(state, kind, { y: -1 }), true);
+      assert.deepEqual([source.action.dx, source.action.dy], [1, 0]);
+      step(state, source.action.left, { y: 1 });
+      assert.equal(impacts(state)[0].hits, 0);
+      assert.equal(dummy.hp, dummy.maxHp);
+    }
+  }
+});
+
+test('横扫千军 sweeps the entire near rank and only the delayed wave hits the far rank', () => {
+  const state = Battle.create({ mode: 'commander' });
+  const [hero, ...soldiers] = state.units;
+  const lineup = [[748, 380], [780, 435], [735, 499], [891, 405], [920, 479], [533, 430]];
+  soldiers.forEach((soldier, index) => {
+    const [x, y] = lineup[index];
+    Object.assign(soldier, { x, y, hp: 650, stagger: 5 });
+  });
+  soldiers[1].guard = 5;
+  const [near, guarding, flank, far, farFlank, behind] = soldiers;
+  const startX = hero.x;
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'skill', { x: 1 }), true);
+  assert.equal(Battle.act(state, 'skill'), false);
+  while (!hero.action.hit) Battle.step(state, 1 / 60, { x: -1 });
+  const [blade] = impacts(state);
+  assert.equal(blade.shape.type, 'commander_sweep');
+  assert.ok(Math.abs(blade.x - startX - 26) < 1e-6);
+  assert.equal(blade.dx, 1);
+  assert.deepEqual(blade.contacts.map(({ target }) => target), [near.index, guarding.index, flank.index]);
+  assert.equal(near.hp, 440);
+  assert.equal(guarding.hp, 545);
+  assert.ok(guarding.reaction.lift > 0 && guarding.reaction.lift < near.reaction.lift);
+  assert.equal(far.hp, 650);
+  assert.equal(farFlank.hp, 650);
+
+  // Even if a launched soldier enters the wave's outer zone, it is already hit.
+  Object.assign(near, { x: 861, y: 385, knockX: 0, knockY: 0 });
+  step(state, .10);
+  assert.equal(impacts(state).length, 1);
+  assert.ok(Battle.airHeight(near.reaction) > 20);
+  step(state, .08);
+  const wave = impacts(state).find(effect => effect.shape.type === 'commander_wave');
+  assert.deepEqual(wave.contacts.map(({ target }) => target), [far.index, farFlank.index]);
+  assert.deepEqual([wave.x, wave.y, wave.dx], [blade.x, blade.y, blade.dx]);
+  assert.equal(near.hp, 440);
+  assert.equal(far.hp, 568);
+  assert.equal(Battle.airHeight(far.reaction), 0);
+  assert.ok(far.knockX > 0);
+  assert.equal(behind.hp, 650);
+  step(state, .65);
+  assert.equal(far.hp, 568);
+  assert.equal(Battle.act(state, 'skill'), false);
+});
+
+test('横扫千军 sends a leftward wave after a missed blade even when recovery is interrupted', () => {
+  const state = Battle.create({ mode: 'commander' });
+  const [hero, far, ...soldiers] = state.units;
+  Object.assign(far, { x: 293, y: hero.y, hp: 650, stagger: 5 });
+  for (const soldier of soldiers) soldier.stagger = 5;
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), true);
+  while (!hero.action.hit) Battle.step(state, 1 / 60);
+  const [blade] = impacts(state);
+  assert.equal(blade.hits, 0);
+  hero.action = null;
+  hero.x += 40;
+  step(state, .19, { x: 1 });
+  const wave = impacts(state).find(effect => effect.shape.type === 'commander_wave');
+  assert.equal(wave.dx, -1);
+  assert.equal(wave.x, blade.x);
+  assert.deepEqual(wave.contacts.map(({ target }) => target), [far.index]);
+  assert.equal(far.hp, 568);
+});
+
+test('ordinary strikes damage the commander without interrupting 横扫千军', () => {
+  const state = Battle.create({ mode: 'commander' });
+  const [hero, , shield] = state.units;
+  Object.assign(shield, { x: hero.x + 68, y: hero.y });
+  shield.action = { kind: 'attack', attackStage: 1, dx: -1, dy: 0, x: shield.x, y: shield.y,
+    windup: .22, left: .01, recovery: .14, hit: false };
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'skill'), true);
+  Battle.step(state, .02);
+  assert.ok(hero.hp < hero.maxHp);
+  assert.equal(hero.stagger, 0);
+  assert.equal(hero.action.kind, 'skill');
+  assert.equal(hero.action.hit, false);
+});
+
+test('a horizontal turn redirects the windup and a later turn redirects the buffered follow-up', () => {
+  const { state, source } = place(0, [[2, 98, 0], [3, -98, 0]]);
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, .08, { x: -1, y: 1 });
+  assert.deepEqual([source.action.dx, source.action.dy], [-1, 0]);
+  assert.equal(Battle.act(state, 'attack', { x: -1 }), true);
+  step(state, source.action.left);
+  const first = impacts(state)[0];
+  assert.deepEqual(first.contacts.map(contact => contact.target), [3]);
+  Battle.turn(state, 1);
+  assert.equal(source.action.dx, -1);
+  step(state, source.action.left + .02);
+  assert.equal(source.action.attackStage, 2);
+  assert.deepEqual([source.action.dx, source.action.dy], [1, 0]);
+  step(state, source.action.left);
+  assert.deepEqual(impacts(state).at(-1).contacts.map(contact => contact.target), [2]);
+});
+
+test('both teams deploy mirrored spear and sword-and-shield profiles with full health and no opening cooldown', () => {
+  const state = Battle.create();
+  assert.equal(state.phase, 'ready');
+  assert.deepEqual(state.units.map(unit => unit.side), ['ally', 'ally', 'enemy', 'enemy']);
+  assert.deepEqual(state.units.map(unit => unit.profile.weapon), ['spear', 'shield', 'spear', 'shield']);
+  assert.deepEqual(state.units.map(unit => unit.hp), [950, 1200, 950, 1200]);
+  for (const [ally, enemy] of [[state.units[0], state.units[2]], [state.units[1], state.units[3]]]) {
+    assert.equal(ally.profile, enemy.profile);
+    assert.equal(ally.x + enemy.x, Battle.WIDTH);
+    assert.equal(ally.y, enemy.y);
+    assert.equal(ally.facing, -enemy.facing);
+  }
+  assert.equal(Battle.act(state, 'skill'), false);
+  assert.equal(Battle.begin(state), true);
+  assert.equal(Battle.begin(state), false);
+  assert.ok(state.units.every(unit => unit.skillCooldown === 0 && unit.hp === unit.maxHp));
+});
+
+test('贯虹枪 telegraphs, lunges and hits multiple opponents in the corridor exactly once', () => {
+  const { state, source } = place(0, [[2, 110, 0], [3, 230, 12]]);
+  const start = source.x;
+  const skill = source.profile.skill;
+  assert.equal(Battle.act(state, 'skill', { x: 1 }), true);
+  assert.equal(Battle.act(state, 'skill'), false);
+  assert.equal(Battle.area(source).endX, start + skill.travel);
+  step(state, .30);
+  assert.equal(impacts(state).length, 0);
+  assert.equal(source.x, start);
+  assert.equal(state.units[2].hp, 950);
+  step(state, .15);
+  assert.equal(source.x, start + skill.travel);
+  assert.deepEqual(state.units.slice(2).map(unit => unit.hp), [800, 1050]);
+  assert.ok(state.units.slice(2).every(unit => unit.knockX > 240 && unit.hp > 0));
+  const [impact] = impacts(state);
+  assert.equal(impact.id, 1);
+  assert.equal(impact.source, source.index);
+  assert.equal(impact.kind, 'skill');
+  assert.equal(impact.shape.type, 'lunge');
+  assert.equal(impact.hits, 2);
+  assert.deepEqual(impact.contacts.map(({ target, x, y, amount, guarded, reaction }) => ({ target, x, y, amount, guarded, reaction })), [
+    { target: 2, x: start + 110, y: 410, amount: 150, guarded: false, reaction: 'recoil' },
+    { target: 3, x: start + 230, y: 422, amount: 150, guarded: false, reaction: 'recoil' }
+  ]);
+  for (const contact of impact.contacts) {
+    assert.ok(Math.abs(Math.hypot(contact.dx, contact.dy) - 1) < .001);
+    const pose = state.units[contact.target].reaction;
+    assert.equal(pose.kind, 'recoil');
+    assert.deepEqual([pose.dx, pose.dy], [contact.dx, contact.dy]);
+    assert.ok(pose.left > 0);
+  }
+  step(state, .30);
+  assert.deepEqual(state.units.slice(2).map(unit => unit.hp), [800, 1050]);
+  assert.equal(Battle.act(state, 'skill'), false);
+});
+
+test('贯虹枪 ignores vertical input, stops at a horizontal wall and can miss to the side', () => {
+  const { state, source } = place(0, [[2, 185, -55]]);
+  const start = { x: Battle.FIELD.right - 30, y: Battle.FIELD.bottom - 105 };
+  Object.assign(source, start);
+  assert.equal(Battle.act(state, 'skill', { x: 1, y: 1 }), true);
+  const shape = Battle.area(source);
+  assert.ok(Math.abs(shape.endX - (start.x + 30)) < .001);
+  assert.equal(shape.endY, start.y);
+  step(state, source.action.left);
+  assert.ok(Math.abs(source.x - shape.endX) < .001);
+  assert.ok(Math.abs(source.y - shape.endY) < .001);
+  assert.equal(impacts(state)[0].hits, 0);
+  assert.equal(impacts(state)[0].contacts.length, 0);
+  assert.ok(source.action.left > source.profile.skill.recovery);
+
+  const sideStep = place(0, [[2, 140, 55], [3, -86, 0]]);
+  Battle.act(sideStep.state, 'skill', { x: 1 });
+  step(sideStep.state, sideStep.source.action.left);
+  assert.deepEqual(sideStep.state.units.slice(2).map(unit => unit.hp), [950, 1200]);
+  assert.equal(impacts(sideStep.state)[0].hits, 0);
+});
+
+test('震岳盾 guards during its windup and staggers only enemies in the forward cone', () => {
+  const { state, source } = place(1, [[2, 92, 0], [3, -120, 0]]);
+  const spear = state.units[2];
+  assert.equal(Battle.act(state, 'skill', { x: 1 }), true);
+  assert.ok(source.guard > 1);
+  spear.action = null;
+  state.selected = 2;
+  assert.equal(Battle.act(state, 'attack', { x: -1 }), true);
+  step(state, .40);
+  assert.equal(source.hp, 1200 - 31);
+  assert.equal(impacts(state)[0].contacts[0].guarded, true);
+  assert.equal(impacts(state)[0].contacts[0].reaction, 'guard');
+  assert.equal(impacts(state)[0].kind, 'attack');
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), true);
+  step(state, source.action.left);
+  assert.equal(spear.hp, 950 - 102);
+  assert.equal(spear.action, null);
+  assert.ok(spear.stagger > .2);
+  assert.equal(state.units[3].hp, 1200);
+  assert.equal(state.units[3].stagger, 0);
+  const bash = impacts(state).find(impact => impact.shape.type === 'shield_bash');
+  assert.equal(bash.id, 2);
+  assert.equal(bash.hits, 1);
+  assert.equal(bash.contacts[0].reaction, 'stagger');
+  assert.equal(spear.reaction.kind, 'stagger');
+  assert.equal(Battle.act(state, 'dash', { x: -1 }), false);
+});
+
+test('same-frame lethal spear strikes can trade symmetrically and end in a draw', () => {
+  const { state, source } = place(0, [[2, 210, 0]]);
+  const opponent = state.units[2];
+  state.units[1].hp = 0;
+  state.units[3].hp = 0;
+  source.hp = 20;
+  opponent.hp = 20;
+  opponent.action = null;
+  assert.equal(Battle.act(state, 'skill', { x: 1 }), true);
+  state.selected = 2;
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), true);
+  step(state, .45);
+  assert.equal(state.phase, 'draw');
+  assert.deepEqual(impacts(state).map(impact => [impact.source, impact.hits]), [[0, 1], [2, 1]]);
+});
+
+test('switching and movement follow the chosen ally, including dash completion and fallen ally handover', () => {
+  const state = Battle.create();
+  assert.equal(Battle.select(state, 2), false);
+  assert.equal(Battle.select(state, 1), true);
+  Battle.begin(state);
+  const source = Battle.player(state);
+  const before = source.x;
+  step(state, .10, { x: 1 });
+  assert.ok(source.x > before);
+  assert.equal(Battle.act(state, 'dash', { x: 1 }), true);
+  assert.equal(Battle.act(state, 'skill'), false);
+  assert.equal(Battle.select(state, 0), true);
+  step(state, .30);
+  assert.equal(source.dash, 0);
+  state.units[0].hp = 0;
+  step(state, .05);
+  assert.equal(Battle.player(state), source);
+  assert.equal(Battle.select(state, 0), false);
+});
+
+test('both mirrored AI roles land skills in a complete match and replay starts cleanly', () => {
+  const matchLimit = 75;
+  for (const fps of [20, 60]) {
+    const state = Battle.create();
+    Battle.begin(state);
+    const sources = new Set();
+    for (let i = 0; i < matchLimit * fps && state.phase === 'fighting'; i++) {
+      Battle.step(state, 1 / fps, { auto: true });
+      for (const impact of impacts(state)) if (impact.kind === 'skill' && impact.hits > 0) sources.add(impact.source);
+    }
+    assert.equal(state.phase, 'draw', `${fps} Hz units should act on mirrored inputs without a side going first`);
+    assert.ok(state.time > 10 && state.time < matchLimit, `finished in ${state.time.toFixed(1)} seconds`);
+    assert.deepEqual([...sources].sort(), [0, 1, 2, 3]);
+  }
+
+  const defeat = Battle.create();
+  Battle.begin(defeat);
+  for (const unit of defeat.units) if (unit.side === 'ally') unit.hp = 70;
+  step(defeat, 45);
+  assert.equal(defeat.phase, 'defeat');
+
+  const restarted = Battle.create();
+  assert.equal(restarted.phase, 'ready');
+  assert.equal(restarted.selected, 0);
+  assert.equal(restarted.time, 0);
+  assert.deepEqual(restarted.effects, []);
+  assert.ok(restarted.units.every(unit => unit.hp === unit.maxHp && unit.skillCooldown === 0));
+});
+
+test('AI infantry sidestep away from the wall after their attack sequence and reengage with an opener', () => {
+  for (const opponent of ['spear', 'shield']) {
+    const state = Battle.create({ mode: 'duel', opponent });
+    const [fighter, rival] = state.units;
+    const wall = opponent === 'spear' ? Battle.FIELD.top : Battle.FIELD.bottom;
+    Object.assign(fighter, { x: 600, y: wall });
+    Object.assign(rival, { x: 660, y: wall, skillCooldown: 10 });
+    Battle.begin(state);
+
+    const releases = new Map();
+    for (let i = 0; i < 120 && (state.cueId === 0 || rival.action); i++) {
+      Battle.step(state, 1 / 60);
+      for (const impact of impacts(state)) releases.set(impact.id, impact);
+    }
+    const attacks = [...releases.values()];
+    const expectedAttacks = opponent === 'shield'
+      ? [[1, 'shield_bash', 1], [2, 'cleave', 1]]
+      : [[1, 'pierce', 1], [2, 'cleave', 1], [3, 'cleave', 1]];
+    assert.deepEqual(attacks.map(({ attackStage, shape, hits }) => [attackStage, shape.type, hits]), expectedAttacks);
+    assert.equal(rival.action, null);
+    if (opponent === 'spear') {
+      assert.ok(attacks[2].contacts[0].x - fighter.x >= 30, 'the overhead chop should visibly push the fighter away');
+    }
+    const startY = rival.y;
+    const startDistance = Math.hypot(fighter.x - rival.x, fighter.y - rival.y);
+    step(state, .60);
+    assert.equal(state.cueId, releases.size, `${opponent} should leave a gap after its attack sequence`);
+    assert.ok(Math.abs(rival.y - startY) > 25, `${opponent} should step sideways into the arena`);
+    assert.ok(Math.hypot(fighter.x - rival.x, fighter.y - rival.y) >= startDistance,
+      `${opponent} should preserve its distance during the gap`);
+    assert.ok(rival.dx * (fighter.x - rival.x) + rival.dy * (fighter.y - rival.y) > 0);
+
+    for (let i = 0; i < 150 && !rival.action; i++) Battle.step(state, 1 / 60);
+    assert.equal(rival.action?.attackStage, 1, `${opponent} should reengage from its opener`);
+  }
+});
+
+test('AI shield infantry follow a missed shove with the sword even when their skill is ready', () => {
+  const state = Battle.create({ mode: 'duel', opponent: 'shield' });
+  const [fighter, rival] = state.units;
+  Object.assign(fighter, { x: 600, y: 420 });
+  Object.assign(rival, { x: 660, y: 420, skillCooldown: 10 });
+  Battle.begin(state);
+  step(state, 1 / 60);
+  assert.equal(rival.action?.attackStage, 1);
+  fighter.x = 545;
+  rival.skillCooldown = 0;
+
+  step(state, .50);
+  assert.deepEqual(impacts(state).map(({ attackStage, hits }) => [attackStage, hits]), [[1, 0]]);
+  assert.equal(rival.action?.kind, 'attack');
+  assert.equal(rival.action?.attackStage, 2);
+  step(state, rival.action.left);
+  assert.deepEqual(impacts(state).map(({ attackStage, hits }) => [attackStage, hits]), [[2, 0]]);
+});
+
+test('only a legal late recovery press is buffered and the cue fires once when the skill actually starts', () => {
+  const { state, source } = place(0, [[2, 92, 0]]);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  assert.equal(state.cueId, 1);
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), false);
+  step(state, source.action.left + source.action.recovery - .09);
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), true);
+  assert.equal(Battle.act(state, 'attack'), false);
+  assert.equal(Battle.act(state, 'dash', { x: 1 }), false);
+  assert.equal(state.cueId, 1);
+  assert.equal(source.skillCooldown, 0);
+  step(state, .13);
+  assert.equal(source.action.kind, 'skill');
+  assert.equal(source.action.dx, -1);
+  assert.ok(source.skillCooldown > 0);
+  assert.equal(state.buffered, null);
+  assert.equal(state.cueId, 2);
+  const [cue] = state.effects.filter(effect => effect.type === 'cue');
+  assert.deepEqual([cue.cue, cue.source, cue.kind, cue.weapon, cue.shape.type], ['windup', 0, 'skill', 'spear', 'lunge']);
+  step(state, .16);
+  assert.equal(state.cueId, 2);
+});
+
+test('holding attack chains a straight poke, a wide sweep and a narrow overhead chop before restarting', () => {
+  const { state, source } = place(0, [[2, 94, 0], [3, 76, 43]]);
+  const releases = new Map();
+  for (let i = 0; i < 120; i++) {
+    Battle.step(state, 1 / 60, { attack: true, x: 1 });
+    for (const impact of impacts(state)) releases.set(impact.id, impact);
+    if (releases.size === 3 && !source.action) break;
+  }
+  const [poke, sweep, heavy] = releases.values();
+  assert.deepEqual([...releases.values()].map(impact => [impact.attackStage, impact.shape.type, impact.contacts.map(contact => contact.target)]), [
+    [1, 'pierce', [2]], [2, 'cleave', [2, 3]], [3, 'cleave', [2]]
+  ]);
+  assert.deepEqual([poke, sweep, heavy].map(impact => impact.contacts[0].amount), [62, 46, 78]);
+  assert.ok(heavy.shape.range > sweep.shape.range && heavy.shape.knock > sweep.shape.knock);
+  assert.ok(heavy.shape.angle < sweep.shape.angle);
+  assert.deepEqual(state.units.slice(2).map(unit => unit.profile.hp - unit.hp), [186, 46]);
+  assert.equal(Battle.act(state, 'attack'), false);
+  step(state, .40, { attack: true });
+  assert.equal(source.action.attackStage, 1);
+});
+
+test('the buffered overhead chop hits within its narrow arc and misses a target outside it', () => {
+  const { state, source } = place(0, [[2, 120, 42], [3, 100, -91]]);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), false);
+  step(state, source.action.left + source.action.recovery + .01);
+  assert.equal(source.action.attackStage, 2);
+  assert.equal(impacts(state)[0].hits, 0);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  step(state, source.action.left + source.action.recovery + .01);
+  assert.equal(source.action.attackStage, 3);
+  assert.equal(impacts(state)[0].hits, 0);
+  step(state, source.action.left);
+  assert.deepEqual(impacts(state)[0].contacts.map(contact => [contact.target, contact.amount]), [[2, 78]]);
+});
+
+test('waiting, using a skill or dashing resets the next spear attack to the opener', () => {
+  for (const kind of [null, 'skill', 'dash']) {
+    const { state, source } = place(0);
+    Battle.act(state, 'attack');
+    step(state, source.action.left + source.action.recovery + .01);
+    assert.equal(source.combo.stage, 2);
+    if (kind) {
+      assert.equal(Battle.act(state, kind), true);
+      assert.equal(source.combo, null);
+    }
+    step(state, 1);
+    assert.equal(Battle.act(state, 'attack'), true);
+    assert.equal(source.action.attackStage, 1);
+  }
+});
+
+test('a shield bash interrupts a spear follow-up and drops its buffered finisher', () => {
+  const { state, source } = place(0, [[3, 75, 0]]);
+  state.units[3].action = null;
+  state.selected = 3;
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), true);
+  state.selected = 0;
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, source.action.left + source.action.recovery + .01);
+  assert.equal(source.action.attackStage, 2);
+  assert.equal(Battle.act(state, 'attack'), true);
+  step(state, state.units[3].action.left);
+  assert.ok(source.stagger > 0);
+  assert.equal(source.action, null);
+  assert.equal(source.combo, null);
+  assert.equal(state.buffered, null);
+  step(state, .35);
+  assert.equal(Battle.act(state, 'attack'), true);
+  assert.equal(source.action.attackStage, 1);
+});
+
+test('the basic shield shove interrupts a windup and locks the target for half a second', () => {
+  const { state, source } = place(1, [[2, 79, 0], [3, 70, 55]]);
+  const target = state.units[2];
+  target.action = null;
+  state.selected = target.index;
+  assert.equal(Battle.act(state, 'skill', { x: -1 }), true);
+  state.selected = source.index;
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  step(state, source.action.left);
+  assert.deepEqual(impacts(state)[0].contacts.map(contact => [contact.target, contact.amount]), [[target.index, 28]]);
+  assert.equal(target.action, null);
+  assert.equal(target.stagger, .50);
+  assert.equal(target.reaction.duration, .50);
+  assert.equal(source.guard, 0);
+
+  state.selected = target.index;
+  assert.equal(Battle.act(state, 'dash'), false);
+  step(state, .45, { x: 1 });
+  assert.ok(target.stagger > 0);
+  assert.equal(target.moving, false);
+  step(state, .07);
+  assert.equal(target.stagger, 0);
+  assert.equal(Battle.act(state, 'dash'), true);
+});
+
+test('holding attack follows the shield shove with a wider sword chop before stagger ends', () => {
+  const { state, source } = place(1, [[2, 82, 0], [3, 79, 43]]);
+  const releases = new Map();
+  for (let i = 0; i < 60 && releases.size < 2; i++) {
+    Battle.step(state, 1 / 60, { attack: true, x: 1 });
+    for (const impact of impacts(state)) releases.set(impact.id, impact);
+  }
+  assert.deepEqual([...releases.values()].map(({ attackStage, shape, contacts }) =>
+    [attackStage, shape.type, contacts.map(contact => [contact.target, contact.amount])]), [
+    [1, 'shield_bash', [[2, 28]]], [2, 'cleave', [[2, 56], [3, 56]]]
+  ]);
+  assert.ok(state.units[2].stagger > 0 && state.units[2].stagger < .20);
+  assert.equal(state.units[3].stagger, 0);
+  step(state, .25);
+  assert.equal(source.combo, null);
+  assert.equal(Battle.act(state, 'attack'), false);
+});
+
+test('a guarded shield shove does not stagger and one buffered press still follows with the sword', () => {
+  const { state, source } = place(1, [[3, 80, 0]]);
+  const target = state.units[3];
+  target.guard = 1;
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  step(state, source.action.left);
+  const [contact] = impacts(state)[0].contacts;
+  assert.deepEqual([contact.guarded, contact.amount, target.stagger], [true, 14, 0]);
+  step(state, source.action.left + .01);
+  assert.equal(source.action.attackStage, 2);
+  step(state, source.action.left);
+  assert.equal(impacts(state).at(-1).contacts[0].amount, 28);
+});
+
+test('buffer clears on switching, being interrupted, losing focus, and reaching a terminal phase', () => {
+  for (const clear of [
+    ({ state }) => { Battle.select(state, 1); Battle.select(state, 0); },
+    ({ source }) => { source.action = null; source.stagger = .32; },
+    ({ state }) => Battle.clearInput(state),
+    ({ state }) => { state.units[2].hp = state.units[3].hp = 0; }
+  ]) {
+    const setup = place(0);
+    const { state, source } = setup;
+    Battle.act(state, 'attack', { x: 1 });
+    step(state, source.action.left + source.action.recovery - .09);
+    assert.equal(Battle.act(state, 'skill'), true);
+    clear(setup);
+    step(state, .35);
+    assert.equal(state.buffered, null);
+    assert.equal(source.skillCooldown, 0);
+  }
+  assert.equal(Battle.create().buffered, null);
+});
+
+test('training deploys one chosen fighter per side and uses stable default classes', () => {
+  const dummy = Battle.create({ mode: 'dummy', player: 'shield' });
+  assert.equal(dummy.mode, 'dummy');
+  assert.equal(dummy.units.length, 2);
+  assert.equal(Battle.player(dummy).profile.weapon, 'shield');
+  assert.equal(dummy.units[1].profile.name, '练习木桩');
+  assert.equal(dummy.units[1].dummy, true);
+  assert.equal(Battle.select(dummy, 1), false);
+
+  const standard = Battle.create({ mode: 'duel' });
+  const reversed = Battle.create({ mode: 'duel', player: 'shield', opponent: 'spear' });
+  assert.equal(standard.mode, 'duel');
+  assert.deepEqual(standard.units.map(unit => unit.profile.weapon), ['spear', 'shield']);
+  assert.deepEqual(reversed.units.map(unit => unit.profile.weapon), ['shield', 'spear']);
+  assert.ok(standard.units.every(unit => !unit.dummy));
+});
+
+test('both duel slots can choose an archer without changing the melee practice and battle lineups', () => {
+  const options = { player: 'bow', opponent: 'bow' };
+  const duel = Battle.create({ ...options, mode: 'duel' });
+  assert.deepEqual(duel.units.map(unit => unit.profile.weapon), ['bow', 'bow']);
+  for (const mode of ['battle', 'dummy', 'commander', 'raid']) {
+    const state = Battle.create({ ...options, mode });
+    assert.ok(state.units.every(unit => unit.profile.weapon !== 'bow'));
+  }
+});
+
+test('AI duels play both selected fighters through the result without accepting player input', () => {
+  const loadout = { mode: 'duel', arena: 'ford', player: 'bow', opponent: 'shield' };
+  const state = Battle.create(loadout);
+  const [ally, enemy] = state.units;
+  const initialX = [ally.x, enemy.x];
+  assert.ok(Battle.begin(state, { aiDuel: true }));
+  assert.equal(Battle.begin(state), false);
+  assert.equal(state.aiDuel, true);
+  assert.equal(Battle.select(state, ally.index), false);
+  Battle.turn(state, -1);
+  assert.equal(ally.facing, 1);
+  for (const kind of ['attack', 'skill', 'dash']) assert.equal(Battle.act(state, kind, { x: -1 }), false);
+
+  const input = { x: -1, y: 1, attack: true };
+  step(state, .5, input);
+  assert.ok(ally.x > initialX[0] && enemy.x < initialX[1]);
+  step(state, 75, input);
+  assert.ok(['victory', 'defeat', 'draw'].includes(state.phase));
+  assert.ok(ally.hp < ally.maxHp && enemy.hp < enemy.maxHp);
+
+  const manual = Battle.create(loadout);
+  assert.ok(Battle.begin(manual));
+  assert.equal(manual.aiDuel, false);
+  assert.ok(Battle.act(manual, 'attack'));
+});
+
+test('quick shots turn toward targets and track depth until release', () => {
+  for (const offset of [-240, 0, 240]) {
+    const state = Battle.create({ mode: 'duel', player: 'bow', opponent: 'bow' });
+    const [archer, target] = state.units;
+    target.x = archer.x + offset;
+    target.y = archer.y - 65;
+    target.stagger = 3;
+    Battle.begin(state);
+    assert.ok(Battle.act(state, 'attack', { x: offset < 0 ? 1 : -1 }));
+    step(state, .20);
+    target.y = archer.y + 83;
+    step(state, .15, { x: offset < 0 ? 1 : -1 });
+    const [arrow] = state.arrows;
+    assert.equal(Math.sign(arrow.dx), Math.sign(offset));
+    assert.ok(arrow.dy > 0);
+    assert.equal(target.hp, target.maxHp);
+    step(state, .35);
+    assert.equal(target.hp, target.maxHp - archer.profile.damage);
+  }
+});
+
+test('quick shots travel in a fixed direction after release and can be dodged', () => {
+  for (const dodge of [false, true]) {
+    const state = Battle.create({ mode: 'duel', player: 'bow', opponent: 'bow' });
+    const [archer, target] = state.units;
+    target.x = archer.x + 360;
+    target.y = archer.y - 40;
+    target.stagger = 3;
+    Battle.begin(state);
+    assert.ok(Battle.act(state, 'attack'));
+    step(state, .38);
+    assert.equal(state.arrows.length, 1);
+    assert.ok(state.arrows[0].dy < 0);
+    assert.equal(target.hp, target.maxHp);
+    if (dodge) target.y += 55;
+    step(state, .47);
+    assert.equal(state.arrows.length, 0);
+    assert.equal(target.hp, target.maxHp - (dodge ? 0 : archer.profile.damage));
+    assert.equal(impacts(state).length, dodge ? 0 : 1);
+  }
+});
+
+test('an aimed quick shot stops at the sloped ford bank', () => {
+  const state = Battle.create({ mode: 'duel', player: 'bow', arena: 'ford' });
+  const [archer, target] = state.units;
+  target.x = archer.x + 130;
+  target.y = archer.y - 62;
+  target.stagger = 3;
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'attack'));
+  step(state, .35);
+  const [arrow] = state.arrows;
+  const endX = arrow.x + arrow.dx * arrow.remaining;
+  const endY = arrow.y + arrow.dy * arrow.remaining;
+  const bankY = 316 + (endX - 507) * (326 - 316) / (799 - 507);
+  assert.ok(endX > 507 && endX < 799);
+  assert.ok(Math.abs(endY - bankY) < 1e-7);
+});
+
+test('held quick shots reach a rival 450 units away and wait 1.5 seconds between shots', () => {
+  const state = Battle.create({ mode: 'duel', player: 'bow', opponent: 'bow' });
+  const [archer, target] = state.units;
+  target.x = archer.x + 450;
+  target.stagger = 3;
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'attack'));
+  assert.equal(archer.attackCooldown, 1.5);
+  step(state, 1.48, { attack: true });
+  assert.equal(archer.action, null);
+  assert.equal(target.hp, target.maxHp - archer.profile.damage);
+  assert.equal(state.arrows.length, 0);
+  step(state, .02, { attack: true });
+  assert.equal(archer.action.kind, 'attack');
+  assert.equal(archer.action.hit, false);
+});
+
+test('both arrow attacks deal twenty percent extra damage to a spearman', () => {
+  for (const [kind, damage, time] of [['attack', 77, .70], ['skill', 168, .95]]) {
+    const state = Battle.create({ mode: 'duel', player: 'bow', opponent: 'spear' });
+    const [archer, target] = state.units;
+    target.x = archer.x + 300;
+    target.action = { hit: true, left: 2 };
+    Battle.begin(state);
+    assert.ok(Battle.act(state, kind));
+    step(state, time);
+    assert.equal(impacts(state).at(-1).contacts[0].amount, damage);
+    assert.equal(target.hp, target.maxHp - damage);
+  }
+});
+
+test('a shieldman passively reduces quick shots and active guard stacks before rounding', () => {
+  for (const guarded of [false, true]) {
+    const state = Battle.create({ mode: 'duel', player: 'bow', opponent: 'shield' });
+    const [archer, target] = state.units;
+    target.x = archer.x + 240;
+    target.guard = guarded ? 1.45 : 0;
+    target.action = { hit: true, left: 2 };
+    Battle.begin(state);
+    assert.ok(Battle.act(state, 'attack'));
+    step(state, .65);
+    const damage = guarded ? 26 : 51;
+    assert.equal(impacts(state).at(-1).contacts[0].amount, damage);
+    assert.equal(target.hp, target.maxHp - damage);
+  }
+});
+
+test('a charged arrow deals reduced damage to a shieldman and only interrupts without active guard', () => {
+  for (const guarded of [false, true]) {
+    const state = Battle.create({ mode: 'duel', player: 'bow' });
+    const [archer, target] = state.units;
+    target.x = archer.x + 510;
+    target.guard = guarded ? 2 : 0;
+    target.action = { hit: true, left: 2 };
+    Battle.begin(state);
+    assert.ok(Battle.act(state, 'skill'));
+    step(state, .71);
+    assert.equal(target.hp, target.maxHp);
+    assert.equal(state.arrows.length, 1);
+    step(state, .39);
+    const contact = impacts(state).at(-1).contacts[0];
+    assert.equal(contact.guarded, guarded);
+    assert.equal(contact.amount, guarded ? 56 : 112);
+    assert.equal(Boolean(target.action), guarded);
+    assert.equal(target.reaction.kind, guarded ? 'guard' : 'stagger');
+  }
+});
+
+test('an AI archer approaches and fires left from outside melee range', () => {
+  const state = Battle.create({ mode: 'duel', opponent: 'bow' });
+  const [fighter, archer] = state.units;
+  Battle.begin(state);
+  step(state, 2.2);
+  assert.ok(archer.x - fighter.x > fighter.profile.reach);
+  assert.ok(fighter.hp < fighter.maxHp);
+  assert.equal(impacts(state).at(-1).dx, -1);
+});
+
+test('an AI archer quick-shoots a rival off its horizontal line', () => {
+  const state = Battle.create({ mode: 'duel', player: 'bow', opponent: 'bow' });
+  const [fighter, archer] = state.units;
+  archer.x = fighter.x + 280;
+  archer.y = fighter.y + 70;
+  Battle.begin(state);
+  step(state, .72);
+  const impact = impacts(state).at(-1);
+  assert.equal(impact.kind, 'attack');
+  assert.ok(impact.dx < 0 && impact.dy < 0);
+  assert.equal(fighter.hp, fighter.maxHp - archer.profile.damage);
+});
+
+test('the archer skill still follows its horizontal facing', () => {
+  const state = Battle.create({ mode: 'duel', player: 'bow' });
+  const [archer, target] = state.units;
+  target.x = archer.x + 350;
+  target.y = archer.y - 75;
+  target.stagger = 3;
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'skill', { x: 1 }));
+  step(state, .71);
+  const [arrow] = state.arrows;
+  assert.equal(arrow.dx, 1);
+  assert.equal(arrow.dy, 0);
+  step(state, .50);
+  assert.equal(target.hp, target.maxHp);
+});
+
+test('the wooden dummy takes real hits, holds position and resets health without ending practice', () => {
+  const state = Battle.create({ mode: 'dummy' });
+  const [fighter, dummy] = state.units;
+  const anchor = [dummy.x, dummy.y];
+  Battle.begin(state);
+  assert.equal(Battle.act(state, 'skill', { x: 1 }), true);
+  step(state, fighter.action.left);
+  assert.deepEqual([dummy.x, dummy.y, dummy.knockX, dummy.knockY], [...anchor, 0, 0]);
+  assert.deepEqual(impacts(state)[0].contacts.map(contact => [contact.target, contact.amount]), [[1, 150]]);
+  assert.equal(dummy.hp, dummy.maxHp - 150);
+  assert.equal(dummy.reaction.kind, 'recoil');
+
+  dummy.hp = 1;
+  step(state, fighter.action.left + .01);
+  assert.equal(Battle.act(state, 'attack', { x: 1 }), true);
+  step(state, fighter.action.left);
+  assert.equal(dummy.hp, dummy.maxHp);
+  assert.equal(impacts(state).at(-1).contacts[0].amount, fighter.profile.damage);
+
+  step(state, 10, { x: 1, attack: true });
+  assert.deepEqual([dummy.x, dummy.y], anchor);
+  assert.equal(dummy.action, null);
+  assert.equal(fighter.hp, fighter.maxHp);
+  assert.equal(state.phase, 'fighting');
+  assert.ok(state.effects.every(effect => effect.source !== dummy.index));
+});
+
+test('the duel opponent approaches, attacks and can win or lose before a clean restart', () => {
+  const duel = Battle.create({ mode: 'duel' });
+  const [fighter, rival] = duel.units;
+  const rivalStart = rival.x;
+  Battle.begin(duel);
+  step(duel, 1);
+  assert.ok(rival.x < rivalStart);
+  step(duel, 25);
+  assert.ok(fighter.hp > 0 && fighter.hp < fighter.maxHp);
+  step(duel, 25);
+  assert.equal(fighter.hp, 0);
+  assert.equal(duel.phase, 'defeat');
+
+  const rematch = Battle.create({ mode: 'duel' });
+  assert.equal(rematch.phase, 'ready');
+  assert.ok(rematch.units.every(unit => unit.hp === unit.maxHp));
+  const [freshFighter, freshRival] = rematch.units;
+  freshRival.x = freshFighter.x + 90;
+  freshRival.stagger = 1;
+  freshRival.hp = 10;
+  Battle.begin(rematch);
+  assert.equal(Battle.act(rematch, 'attack', { x: 1 }), true);
+  step(rematch, .25);
+  assert.equal(rematch.phase, 'victory');
+});
