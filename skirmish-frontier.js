@@ -670,6 +670,49 @@
     return Math.abs(x - CENTER.x) <= PASS_APPROACH_DISTANCE && Math.abs(y - CENTER.y) <= PASS_LANE_OFFSET + 90;
   }
 
+  function gateGuardWaypoint(unit) {
+    const { camp, member } = unit;
+    const { x, y, facing } = camp;
+    const { wallSlope } = camp.gate ?? camp.headquarters;
+    const normal = facing / Math.hypot(1, wallSlope);
+    const wallDistance = point => normal * (point.x - x - wallSlope * (point.y - y));
+    const closed = closedGates(unit);
+    const canReach = (from, to) => !firstBarrier(from, to, closed);
+    // Leave the southwest gatehouse and south wall clear of this sentry's silhouette.
+    const southwestSentry = camp.side === 'ally' && member === 1;
+    const station = southwestSentry
+      ? { x: x - 232, y: y - 110 }
+      : { x: x - facing * (member === 2 ? 180 : 122), y: y + [-76, 76, 0][member] };
+    const insideDoor = { x: x - facing * 110, y };
+    const outsideDoor = { x: x + facing * 110, y };
+
+    // Commit to the crossing or sidestep until it is reached or the route is blocked again.
+    const next = unit.guardReturnWaypoint;
+    if (next && distanceSquared(unit, next) > 12 ** 2 && canReach(unit, next)) return next;
+    unit.guardReturnWaypoint = null;
+
+    const inside = wallDistance(unit) < -BODY_CLEARANCE;
+    if (!inside && Math.abs(unit.y - y) <= 22 && canReach(unit, insideDoor)) {
+      unit.guardReturnWaypoint = insideDoor;
+      return insideDoor;
+    }
+    const goal = inside ? station : outsideDoor;
+    if (canReach(unit, goal)) {
+      if (southwestSentry && inside && distanceSquared(unit, goal) <= 7 ** 2) unit.facing = facing;
+      return goal;
+    }
+
+    // A soldier pressed against a wall may need clearance before turning toward the door.
+    const detours = inside ? [insideDoor] : [60, 36, 90].map(gap => ({
+      x: unit.x + gap * normal, y: unit.y - gap * normal * wallSlope,
+    }));
+    const detour = [...detours, ...nodes].find(point => distanceSquared(camp, point) < 480 ** 2 &&
+      distanceSquared(unit, point) > 12 ** 2 && (wallDistance(point) < 0) === inside &&
+      canReach(unit, point) && canReach(point, goal));
+    unit.guardReturnWaypoint = detour ?? null;
+    return detour ?? unit;
+  }
+
   function objective(state, unit) {
     const { points, passBattleStarted } = state.frontier;
     // Opening archers march into the pass before using their longer attack range.
@@ -684,10 +727,7 @@
       unit.marchToPass = false;
       return attackObjective(state, unit);
     }
-    if (unit.squad === GATE_GUARD) {
-      const { camp, member } = unit;
-      return { x: camp.x - camp.facing * (member === 2 ? 180 : 122), y: camp.y + [-76, 76, 0][member] };
-    }
+    if (unit.squad === GATE_GUARD) return gateGuardWaypoint(unit);
     const post = points[unit.post];
     if (unit.post === 0 && unit.member >= GARRISON_LIMIT) {
       if (secure(post, unit.side) && unit.march?.destination === 0 && unit.march.next === unit.march.stops.length) {

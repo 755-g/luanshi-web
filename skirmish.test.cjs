@@ -387,6 +387,40 @@ test('a post defender returns to formation instead of chasing beyond its assigne
   assert.ok(defender.x < startX);
 });
 
+test('gate guards return through their own doorway after getting stuck against either wing of the wall', () => {
+  for (const camp of Frontier.arena.camps) {
+    const { wallSlope, halfSpan } = camp.gate ?? camp.headquarters;
+    const wallSide = unit => camp.facing * (unit.x - camp.x - wallSlope * (unit.y - camp.y));
+    for (const offset of [-halfSpan - 60, halfSpan + 60]) {
+      const state = freezeFrontier();
+      const commander = Battle.player(state);
+      const guard = state.units.find(unit => unit.side === camp.side && unit.post === -1 && unit.member === 1);
+      for (const unit of state.units) {
+        if (unit !== commander && unit !== guard && !unit.structure) unit.hp = 0;
+      }
+      const oldStation = { x: camp.x - camp.facing * 122, y: camp.y + 76 };
+      const station = camp.side === 'ally' ? { x: camp.x - 232, y: camp.y - 110 } : oldStation;
+      const outside = { x: camp.x + wallSlope * offset + camp.facing * 68, y: camp.y + offset };
+      const contact = Frontier.travel(outside, oldStation.x, oldStation.y, false, guard);
+      assert.notDeepEqual(contact, oldStation);
+      assert.ok(wallSide(contact) > 0);
+      Object.assign(guard, { ...contact, action: null });
+
+      let crossed = false;
+      for (let frame = 0; frame < 5 * 60; frame++) {
+        Battle.step(state, 1 / 60);
+        if (!crossed && wallSide(guard) < 0) {
+          assert.ok(Math.abs(guard.y - camp.y) < halfSpan - 29, camp.post);
+          crossed = true;
+        }
+      }
+      assert.ok(crossed, `${camp.post} (${offset})`);
+      assert.ok(Math.hypot(guard.x - station.x, guard.y - station.y) <= 8, `${camp.post} (${offset})`);
+      if (camp.side === 'ally') assert.equal(guard.facing, camp.facing);
+    }
+  }
+});
+
 test('early assault reinforcements leave their fork or pass assembly point before besieging', () => {
   const state = freezeFrontier();
   const [camp] = state.arena.camps;
