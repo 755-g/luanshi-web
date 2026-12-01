@@ -49,6 +49,7 @@
         <div class="skirmish-ready-actions">
           <button id="skirmish-start" type="button">开战 <kbd>Space</kbd></button>
           <button id="skirmish-ai-start" type="button" hidden>AI 对练</button>
+          <a id="frontier-mode-link" href="./skirmish.html?level=frontier&amp;spectator=1" hidden>观察者模式</a>
         </div>
       </div>
       <div class="result-overlay skirmish-result" id="skirmish-result" hidden>
@@ -59,10 +60,11 @@
     <footer class="command-deck skirmish-deck">
       <div class="skirmish-control-info">
         <b id="skirmish-selected"></b>
-        <span><kbd>WASD</kbd> / <kbd>方向键</kbd> 移动 <span id="skirmish-mount-hint" hidden><kbd>E</kbd> <span>上下马</span></span></span>
+        <span><kbd>WASD</kbd> / <kbd>方向键</kbd> <span id="skirmish-move-label">移动</span> <span id="skirmish-mount-hint" hidden><kbd>E</kbd> <span>上下马</span></span></span>
         <span id="skirmish-jump-hint" hidden><kbd>Space</kbd> 跳跃 · 空中 <kbd>J</kbd> 下劈</span>
         <span id="skirmish-horse-jump-hint" hidden><kbd>Space</kbd> 骑马跳跃</span>
         <span id="skirmish-flourish-hint" hidden><kbd>L</kbd> 长按摇枪花</span>
+        <span id="frontier-spectator-hint" hidden>鼠标左键拖动战场 · 点击小地图跳转 · <kbd>M</kbd> 全图</span>
       </div>
       <div class="command-actions">
         <button class="command-button" id="skirmish-attack" type="button"><kbd>J</kbd><span><b>普攻</b><small>按住 J 或补按接招</small></span><output></output></button>
@@ -82,6 +84,7 @@
   <script src="./skirmish-archer.js"></script>
   <script src="./skirmish-commander.js"></script>
   <script src="./skirmish-horse.js"></script>
+  <script src="./skirmish-cavalry.js"></script>
   <script src="./skirmish-scene.js"></script>
   <script src="./game-menu.js"></script>
 </body>

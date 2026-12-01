@@ -3,47 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#171613">
-  <title>乱世先锋：铁骑破阵</title>
-  <link rel="stylesheet" href="./style.css">
-  <style>.game-shell{width:min(1600px,100%);grid-template-columns:minmax(0,1fr)}.battlefield{width:100%;aspect-ratio:auto;height:clamp(380px,calc(100vh - 270px),620px);min-height:0;max-height:none}@media(max-width:850px){.battlefield{height:clamp(300px,calc(100vh - 245px),560px);min-height:0}}@media(max-width:620px){.battlefield{height:min(58vh,540px);min-height:300px;aspect-ratio:auto}}</style>
+  <meta http-equiv="refresh" content="0; url=./skirmish.html">
+  <title>乱世先锋</title>
 </head>
 <body>
-  <main class="game-shell" aria-label="乱世先锋铁骑破阵战场">
-    <header class="topbar">
-      <div class="brand"><span class="seal">先锋</span><div><strong>乱世先锋</strong><small>铁骑破阵 · 战场演武</small></div></div>
-      <div class="army-readout"><span class="jade-dot"></span><span>青玉军</span><b id="ally-count">—</b><i>VS</i><b id="enemy-count">—</b><span>赤旗军</span><span class="red-dot"></span></div>
-      <div class="mode-actions">
-        <details class="game-menu">
-          <summary>玩法菜单</summary>
-          <nav class="game-menu-panel" aria-label="玩法导航"></nav>
-        </details>
-        <button class="sound-toggle" id="sound-toggle" type="button" aria-pressed="false" title="开启或关闭战场音效">♫ <span>音效关</span></button>
-      </div>
-    </header>
-    <section class="battlefield" aria-label="可交互横版战场">
-      <canvas id="battle-canvas" aria-label="战场画面，方向键移动，空格冲锋"></canvas>
-      <div class="canvas-vignette"></div>
-      <div class="field-topline"><span><i></i> 中原 · 落日原</span><span id="battle-state">列阵待发</span></div>
-      <div class="hero-mark" id="hero-mark"><span>主将</span><b>玄</b></div>
-      <div class="impact-readout"><span>冲撞 <b id="impact-count">0</b></span><span>击倒 <b id="down-count">0</b></span></div>
-      <div class="banner-note" id="banner-note" aria-live="polite">旌旗已列，候君一令</div>
-      <div class="ready-overlay" id="ready-overlay"><span class="ready-kicker">阵前 · 破阵演武</span><strong>风起，铁骑待发</strong><span>按 <kbd>Space</kbd> 发起全军冲锋</span></div>
-      <div class="result-overlay" id="result-overlay" hidden><span class="ready-kicker">此战已毕</span><strong id="result-title">得胜</strong><button id="restart-button" type="button">再战一场 <span>↻</span></button></div>
-    </section>
-    <footer class="command-deck">
-      <div class="command-label"><span class="command-seal">令</span><div><b>军令</b><small>号角一响，万骑齐进</small></div></div>
-      <div class="command-actions">
-        <button class="command-button charge-button" id="charge-button" type="button"><kbd>Space</kbd><span class="button-icon">➤</span><span><b>整队冲锋</b><small>全军突击 · 冲散敌阵</small></span></button>
-        <button class="command-button rally-button" id="rally-button" type="button"><kbd>R</kbd><span class="button-icon">⚑</span><span><b>回旗整队</b><small>收束阵线 · 重整锋势</small></span></button>
-      </div>
-      <div class="controls-hint"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>或</span><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd> 移动</span><span><kbd>J</kbd> 挥枪 <kbd>K</kbd> 突进</span></div>
-      <button class="restart-icon" id="restart-icon" type="button" title="重新开始" aria-label="重新开始">↻</button>
-    </footer>
-    <div class="statusline"><span><i class="status-light"></i><span id="status-text">战阵待命</span></span><span>破阵 · 不退</span></div>
-  </main>
-  <script src="./battle.js"></script>
-  <script src="./scene.js"></script>
-  <script src="./game-menu.js"></script>
+  <a href="./skirmish.html">进入乱世先锋</a>
 </body>
 </html>

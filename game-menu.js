@@ -7,12 +7,12 @@
   const arena = document.getElementById('skirmish-arena');
   const query = new URLSearchParams(location.search);
   const training = query.get('training');
+  const spectator = query.get('spectator') === '1';
   const groups = [
     ['战斗', [
-      ['cavalry', '铁骑破阵', './index.html'],
       ['battle', '2v2 武将战', './skirmish.html'],
-      ['raid', '苇渡破阵', './skirmish.html?level=ford'],
       ['frontier', '四军争关', './skirmish.html?level=frontier'],
+      ['frontier-spectator', '四军争关 · 观察者', './skirmish.html?level=frontier&spectator=1'],
     ]],
     ['训练', [
       ['dummy', '木桩练习', './skirmish.html?training=dummy'],
@@ -21,12 +21,8 @@
     ]],
   ];
 
-  let current = 'cavalry';
-  if (arena) {
-    current = ['dummy', 'duel', 'commander'].includes(training) ? training : 'battle';
-    if (query.get('level') === 'ford') current = 'raid';
-    if (query.get('level') === 'frontier') current = 'frontier';
-  }
+  let current = ['dummy', 'duel', 'commander'].includes(training) ? training : 'battle';
+  if (query.get('level') === 'frontier') current = spectator ? 'frontier-spectator' : 'frontier';
 
   const links = [];
   for (const [group, destinations] of groups) {
@@ -53,10 +49,10 @@
   }
 
   function syncLinks() {
-    const ford = arena?.value === 'ford' || current === 'raid';
+    const ford = arena.value === 'ford';
     for (const { id, href, link } of links) {
       const separator = href.includes('?') ? '&' : '?';
-      link.href = ford && !['cavalry', 'raid', 'frontier'].includes(id) ? `${href}${separator}arena=ford` : href;
+      link.href = ford && !['frontier', 'frontier-spectator'].includes(id) ? `${href}${separator}arena=ford` : href;
     }
   }
 
@@ -70,7 +66,7 @@
   }
 
   syncLinks();
-  arena?.addEventListener('change', syncLinks);
+  arena.addEventListener('change', syncLinks);
   document.addEventListener('pointerdown', closeOnExit);
   document.addEventListener('focusin', closeOnExit);
   document.addEventListener('keydown', event => {

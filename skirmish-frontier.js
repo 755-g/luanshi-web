@@ -15,7 +15,9 @@
   const SIZE = { width: 5200 * MAP_SCALE + CENTRAL_EXTENSION, height: 2600 * MAP_SCALE };
   const CENTER = { x: SIZE.width / 2, y: SIZE.height / 2 };
   const ARMY_SIZE = 18;
-  const ARMY_CAP = 50;
+  const ARMY_CAP = 60;
+  const GRAIN_CAP = 48;
+  const SOLDIER_COST = 4;
   const GATE_HP = 11000;
   const RECRUIT_COST = 12;
   const BODY_CLEARANCE = 12;
@@ -24,7 +26,7 @@
   const SQUAD_SIZE = 6;
   const GARRISON_LIMIT = 3;
   const [SUPPLY, CENTER_LINE, FORWARD, MAIN_ATTACK, SECOND_ATTACK, GATE_GUARD] = [0, 1, 2, 3, 4, 5];
-  const SQUAD_WEIGHTS = [5, 30, 5, 40, 10, 10];
+  const MARCH_SPEED_ESTIMATE = 180; // Map units per second for a mixed infantry wave.
   const isAssaultSquad = squad => squad === MAIN_ATTACK || squad === SECOND_ATTACK;
   const openingSquads = [GATE_GUARD, SUPPLY, GATE_GUARD, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK,
     CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, SECOND_ATTACK,
@@ -78,16 +80,16 @@
   const northwest = camps[3];
 
   const posts = [
-    { name: '雁回关', ...CENTER, type: 'plaza', halfWidth: 180, halfDepth: 122, corner: 21, rate: 2 },
+    { name: '雁回关', ...CENTER, type: 'plaza', halfWidth: 180, halfDepth: 122, corner: 21, rate: .4 },
     ...camps.flatMap(({ x, y, facing, side, post }, index) => {
       const lookout = side === 'fourth';
       const [, bend] = branches[index];
       return [
         { name: ['白杨屯', '断辕驿', '芦谷仓', '北望台'][index], x: x + facing * 490 * MAP_SCALE, y,
           type: lookout ? 'lookout' : 'supply', halfWidth: lookout ? 142 : 147, halfDepth: 108,
-          corner: lookout ? 17 : 21, rate: .65 },
+          corner: lookout ? 17 : 21, rate: .4 },
         { name: `${post.slice(0, 2)}哨`, x: bend.x - facing * 365, y,
-          type: 'checkpoint', halfWidth: 151, halfDepth: 104, corner: 23, rate: .65 },
+          type: 'checkpoint', halfWidth: 151, halfDepth: 104, corner: 23, rate: .2 },
       ];
     }),
   ].map(post => ({ ...post, marker: { x: post.x + post.halfWidth - 37, y: post.y - post.halfDepth + 17 } }));
@@ -529,6 +531,24 @@
     return roadPaths[entrance][destination];
   }
 
+  // Junctions and bends carry grain freely. Only flags on the road can cut it.
+  const supplyRoutes = Object.fromEntries(camps.map((home, index) => [home.side,
+    posts.map((_, destination) => roadPaths[posts.length + index][destination].filter(node => node < posts.length)),
+  ]));
+
+  function supplyIncome(home, points, receipts) {
+    let income = .8;
+    let external = 0;
+    for (const [index, path] of supplyRoutes[home.side].entries()) {
+      const post = points[index];
+      if (!secure(post, home.side) || path.some(node => points[node].owner !== home.side)) continue;
+      if (index === 0 || index === home.forwardPost || index === home.supplyPost) income += post.rate;
+      else external += .1;
+      if (post.awaitingSupply && receipts) receipts.push(post);
+    }
+    return income + Math.min(.2, external);
+  }
+
   function deployment(camp, slot, isCommander = false, order = openingOrders[slot]) {
     const formation = Math.floor(slot / SQUAD_SIZE);
     const formationSlot = slot % SQUAD_SIZE;
@@ -564,7 +584,7 @@
           [attackOrder[i], attackOrder[next]] = [attackOrder[next], attackOrder[i]];
         }
         return [side, { gate: null, grain: 12, recruitAt: 8 + index * .3, waves: 0,
-          attackOrder, attackCamp: null, secondaryAttackCamp: null }];
+          lastRecruitTime: -Infinity, income: .8, gateThreat: 0, attackOrder, attackCamp: null, secondaryAttackCamp: null }];
       })),
     };
   }
@@ -683,6 +703,7 @@
     const station = southwestSentry
       ? { x: x - 232, y: y - 110 }
       : { x: x - facing * (member === 2 ? 180 : 122), y: y + [-76, 76, 0][member] };
+    if (unit.profile.role === 'commander') Object.assign(station, { x: x - facing * 215, y });
     const insideDoor = { x: x - facing * 110, y };
     const outsideDoor = { x: x + facing * 110, y };
 
@@ -715,7 +736,14 @@
 
   function objective(state, unit) {
     const { points, passBattleStarted } = state.frontier;
-    // Opening archers march into the pass before using their longer attack range.
+    if (unit.homeRelief) {
+      if (state.frontier.armies[unit.side].gateThreat > 0) {
+        return waypoint(unit, { x: unit.camp.x + unit.camp.facing * 145,
+          y: unit.camp.y + (unit.member % 3 - 1) * 38 }, posts.length + camps.indexOf(unit.camp));
+      }
+      unit.homeRelief = false;
+    }
+    // With no enemy in range, opening archers follow their route into the pass.
     if (unit.profile.weapon === 'bow' && unit.marchToPass) {
       if (!passBattleStarted || !atPassApproach(unit)) return march(unit, 0, points, unit.attackingCamp && !passBattleStarted);
       unit.marchToPass = false;
@@ -739,30 +767,139 @@
     return march(unit, unit.post, points);
   }
 
-  function reinforcementPlan(state, camp, amount) {
-    const strength = SQUAD_WEIGHTS.map(() => 0);
-    const occupied = SQUAD_WEIGHTS.map(() => new Set());
-    occupied[SECOND_ATTACK] = occupied[MAIN_ATTACK];
-    let total = 0;
-    for (const unit of state.units) {
-      if (unit.side !== camp.side || unit.structure || unit.hp <= 0) continue;
-      strength[unit.squad]++;
-      occupied[unit.squad].add(unit.member);
-      total++;
+  const roadLengths = roadPaths.map(row => row.map(path => path.reduce((length, node, i) =>
+    i ? length + distance(roadNodes[path[i - 1]], roadNodes[node]) : 0, 0)));
+
+  // Units may be between two road nodes. Project onto the nearest segment,
+  // then take the shorter remaining route through either end.
+  function remainingRoadLength(unit, destination) {
+    const direct = distance(unit, roadNodes[destination]);
+    if (direct < 260) return direct;
+    let closest = Infinity;
+    let remaining = direct;
+    for (const [a, b] of roadLinks) {
+      const start = roadNodes[a];
+      const end = roadNodes[b];
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const fraction = Math.max(0, Math.min(1, ((unit.x - start.x) * dx + (unit.y - start.y) * dy) / (dx * dx + dy * dy)));
+      const offset = Math.hypot(unit.x - start.x - fraction * dx, unit.y - start.y - fraction * dy);
+      if (offset >= closest) continue;
+      closest = offset;
+      const length = roadLengths[a][b];
+      remaining = offset + Math.min(fraction * length + roadLengths[a][destination],
+        (1 - fraction) * length + roadLengths[b][destination]);
     }
-    return Array.from({ length: amount }, (_, index) => {
-      total++;
-      const deficit = squad => SQUAD_WEIGHTS[squad] * total / 100 - strength[squad];
-      const squad = SQUAD_WEIGHTS.map((_, squad) => squad)
-        .filter(squad => squad === CENTER_LINE || isAssaultSquad(squad) || strength[squad] < GARRISON_LIMIT)
-        .reduce((best, squad) => deficit(squad) > deficit(best) ? squad : best);
+    return remaining;
+  }
+
+  function bestAllocation(tasks, amount) {
+    const gains = tasks.map(({ force, required, value, eta, capacity }) => {
+      const completion = x => 1 / (1 + Math.exp((required - force - x) / 2));
+      const discount = value * Math.exp(-eta / 30);
+      return Array.from({ length: Math.min(amount, capacity) + 1 }, (_, x) => discount * (completion(x) - completion(0)));
+    });
+    const counts = tasks.map(() => 0);
+    let best;
+    let highest = -Infinity;
+    function search(index, left, score) {
+      if (index === tasks.length) {
+        if (left === 0 && score > highest) {
+          best = counts.slice();
+          highest = score;
+        }
+        return;
+      }
+      for (let x = 0; x <= left && x < gains[index].length; x++) {
+        counts[index] = x;
+        search(index + 1, left - x, score + gains[index][x]);
+      }
+    }
+    search(0, amount, 0);
+    return best;
+  }
+
+  function reinforcementPlan(state, camp, amount) {
+    const { points, armies, passBattleStarted } = state.frontier;
+    const army = armies[camp.side];
+    const home = posts.length + camps.indexOf(camp);
+    const alive = state.units.filter(unit => unit.hp > 0 && !unit.structure);
+    const targets = [army.attackCamp, army.secondaryAttackCamp];
+    const merged = passBattleStarted && targets[0] && targets[0] === targets[1];
+    const destinations = [camp.supplyPost, 0, camp.forwardPost, 0, 0, home];
+    const values = [9, 55, 7, 55, 28, 6];
+    const required = [1, 4, 1, 4, 2, 2];
+    const occupied = values.map(() => new Set());
+    occupied[SECOND_ATTACK] = occupied[MAIN_ATTACK];
+    const rallies = values.map(() => null);
+    for (const squad of [MAIN_ATTACK, SECOND_ATTACK]) {
+      const target = targets[squad - MAIN_ATTACK];
+      if (!passBattleStarted || !target) {
+        destinations[squad] = camp.facing === 1 ? westNode : eastNode;
+        continue;
+      }
+      const gate = state.units[armies[target.side].gate];
+      const gateNode = posts.length + camps.indexOf(target);
+      destinations[squad] = roadPaths[home][gateNode].find(node =>
+        (node === target.forwardPost || node === target.supplyPost) && !secure(points[node], camp.side)) ?? gateNode;
+      values[squad] *= 1 + 2 * (1 - gate.hp / gate.maxHp);
+      rallies[squad] = rallyPost(state, camp, squad);
+    }
+    const tasks = destinations.map((node, squad) => {
+      const origin = rallies[squad] ? points.indexOf(rallies[squad]) : home;
+      const eta = roadLengths[origin][node] / MARCH_SPEED_ESTIMATE;
+      const bySide = new Map();
+      for (const unit of alive) {
+        if (unit.side === camp.side) continue;
+        const pressure = unit.hp / unit.maxHp * Math.max(0, 1 - distance(unit, roadNodes[node]) / 750);
+        bySide.set(unit.side, (bySide.get(unit.side) ?? 0) + pressure);
+      }
+      const rivals = [...bySide.values()].sort((a, b) => b - a);
+      const pressure = rivals.reduce((sum, n, i) => sum + n * (i ? .35 : 1), 0);
+      const post = points[node];
+      let control = 1;
+      if (post && !isAssaultSquad(squad)) {
+        if (secure(post, camp.side)) control = .65;
+        else if (post.owner && post.owner !== camp.side) control = 1.7;
+      }
+      const value = values[squad] * control * (1 + Math.min(pressure, 8) / 4);
+      return { force: 0, required: Math.max(required[squad], 1 + pressure), value: eta <= TIME_LIMIT - state.time ? value : 0,
+        eta, capacity: amount };
+    });
+
+    let defenders = 0;
+    for (const unit of alive) {
+      if (unit.side !== camp.side) continue;
+      const health = unit.hp / unit.maxHp;
+      if (unit.squad === GATE_GUARD || unit.homeRelief) defenders += health * Math.max(0, 1 - distance(unit, camp) / 750);
+      if (unit.profile.role === 'commander') continue;
+      occupied[unit.squad].add(unit.member);
+      const squad = merged && unit.squad === SECOND_ATTACK ? MAIN_ATTACK : unit.squad;
+      if (unit.homeRelief && army.gateThreat > 0) continue;
+      const eta = remainingRoadLength(unit, destinations[squad]) / (unit.profile.speed * .73);
+      tasks[squad].force += health * Math.exp(-Math.max(0, eta - tasks[squad].eta) / 12);
+    }
+    for (const squad of [SUPPLY, FORWARD, GATE_GUARD]) tasks[squad].capacity = Math.max(0, GARRISON_LIMIT - occupied[squad].size);
+    for (const squad of [MAIN_ATTACK, SECOND_ATTACK]) {
+      if (passBattleStarted && !targets[squad - MAIN_ATTACK]) tasks[squad].capacity = 0;
+    }
+    if (merged) tasks[SECOND_ATTACK].capacity = 0;
+    const relief = Math.min(amount, Math.max(0, Math.ceil(army.gateThreat - defenders)));
+    tasks[GATE_GUARD].force += relief;
+    const allocation = bestAllocation(tasks, amount - relief);
+    const orders = [];
+    function addOrder(squad, homeRelief) {
       let member = 0;
       while (occupied[squad].has(member)) member++;
       occupied[squad].add(member);
-      strength[squad]++;
-      const rally = isAssaultSquad(squad) && state.frontier.passBattleStarted ? rallyPost(state, camp, squad) : null;
-      return { slot: [0, 1, 2, 0, 2, 0][squad] * SQUAD_SIZE + index, squad, member, rally };
-    });
+      const slot = [0, 1, 2, 0, 2, 0][squad] * SQUAD_SIZE + orders.length;
+      orders.push({ slot, squad, member, rally: rallies[squad], homeRelief });
+    }
+    for (let i = 0; i < relief; i++) addOrder(CENTER_LINE, true);
+    for (const [squad, count] of allocation.entries()) {
+      for (let i = 0; i < count; i++) addOrder(squad, false);
+    }
+    return orders;
   }
 
   function rallyPost(state, camp, squad = MAIN_ATTACK) {
@@ -807,13 +944,13 @@
     const alive = state.units.filter(unit => unit.hp > 0 && !unit.structure);
     if (!war.passBattleStarted) {
       for (const unit of alive) {
-        if (atPassApproach(unit)) passArrivals.add(unit.side);
+        if ((unit.post === 0 || unit.attackingCamp) && unit.x >= west.x && unit.x <= east.x &&
+            Math.abs(unit.y - CENTER.y) <= PASS_LANE_OFFSET + 90) passArrivals.add(unit.side);
       }
       war.passBattleStarted = remaining.every(({ side }) => passArrivals.has(side));
     }
     const grainBefore = Math.floor(armies.ally.grain + .0001);
     const newSuppliers = [];
-    for (const { side } of remaining) armies[side].grain += dt * .62;
     for (const [index, point] of points.entries()) {
       if (point.owner && !sides.has(point.owner)) {
         point.owner = null;
@@ -842,9 +979,15 @@
             name: point.name, side, post: index, cheered, life: duration, duration });
         }
       }
-      if (point.owner && (!side || side === point.owner)) {
-        armies[point.owner].grain += point.rate * dt;
-        if (point.awaitingSupply) newSuppliers.push(point);
+    }
+    for (const home of remaining) {
+      const army = armies[home.side];
+      army.income = supplyIncome(home, points, home.side === 'ally' ? newSuppliers : null);
+      army.grain = Math.min(GRAIN_CAP, army.grain + dt * army.income);
+      army.gateThreat = 0;
+      for (const unit of alive) {
+        if (unit.side === home.side || distanceSquared(unit, home) >= 750 ** 2) continue;
+        army.gateThreat += unit.hp / unit.maxHp * (1 - distance(unit, home) / 750);
       }
     }
     if (war.passBattleStarted) {
@@ -867,24 +1010,34 @@
     return undefined;
   }
 
-  function reserveRecruits(state, side, automatic) {
+  function soldierCount(state, side) {
+    return state.units.reduce((n, unit) => n + Number(unit.side === side && unit.hp > 0 &&
+      !unit.structure && unit.profile.role !== 'commander'), 0);
+  }
+
+  function availableRecruits(state, side, automatic) {
     const army = state.frontier.armies[side];
-    if (!army || state.phase !== 'fighting' || state.units[army.gate].hp <= 0 || army.grain < RECRUIT_COST ||
+    if (!army || state.phase !== 'fighting' || state.units[army.gate].hp <= 0 || army.grain < SOLDIER_COST ||
         (automatic && state.time < army.recruitAt)) return 0;
-    const standing = state.units.filter(unit => unit.side === side && !unit.structure && unit.hp > 0).length;
-    const count = Math.min(3, ARMY_CAP - standing);
+    const interval = 15 - .375 * Math.min(24, Math.max(0, army.grain - RECRUIT_COST));
+    if (state.time - army.lastRecruitTime < interval) return 0;
+    const count = Math.min(3, ARMY_CAP - soldierCount(state, side));
+    return army.grain >= count * SOLDIER_COST ? Math.max(0, count) : 0;
+  }
+
+  function reserveRecruits(state, side, automatic) {
+    const count = availableRecruits(state, side, automatic);
     if (count <= 0) return 0;
-    army.grain -= RECRUIT_COST;
-    const home = camps.find(camp => camp.side === side);
-    const supplyOwner = state.frontier.points[home.supplyPost].owner;
-    army.recruitAt = state.time + (supplyOwner && supplyOwner !== side ? 18 : 6);
+    const army = state.frontier.armies[side];
+    army.grain -= count * SOLDIER_COST;
+    army.lastRecruitTime = state.time;
     army.waves++;
     return count;
   }
 
-  const api = { arena, ARMY_SIZE, ARMY_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT, boundaryPoint,
+  const api = { arena, ARMY_SIZE, ARMY_CAP, GRAIN_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT, boundaryPoint,
     travel, canFight, projectileRange, fortificationContact, postOutline, inPost, medicineAvailable, deployment, gateOpen, create, objective, tick,
-    reserveRecruits, reinforcementPlan, rallyPost, attackTarget };
+    soldierCount, availableRecruits, reserveRecruits, supplyIncome, bestAllocation, reinforcementPlan, rallyPost, attackTarget };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.SkirmishFrontier = api;
 })();

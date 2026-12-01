@@ -39,13 +39,13 @@
   const buttons = Object.fromEntries(['attack', 'skill', 'dash'].map(kind => [kind, byId(`skirmish-${kind}`)]));
   const query = new URLSearchParams(location.search);
   const trainingQuery = query.get('training');
-  const raidMode = query.get('level') === 'ford';
   const frontierMode = query.get('level') === 'frontier';
+  const spectatorMode = frontierMode && query.get('spectator') === '1';
   const frontier = globalThis.SkirmishFrontier;
   const cameraHeight = frontierMode ? 810 : HEIGHT;
   const landScale = frontierMode ? .5 : 1;
-  const commanderMode = raidMode || frontierMode || trainingQuery === 'commander';
-  const trainingMode = !raidMode && !frontierMode && ['dummy', 'duel', 'commander'].includes(trainingQuery) ? trainingQuery : null;
+  const commanderMode = frontierMode || trainingQuery === 'commander';
+  const trainingMode = !frontierMode && ['dummy', 'duel', 'commander'].includes(trainingQuery) ? trainingQuery : null;
   const playerChoice = byId('training-player');
   const opponentChoice = byId('training-opponent');
   const arenaChoice = byId('skirmish-arena');
@@ -57,6 +57,7 @@
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const SHAKE_DURATION = .18;
   const STOCKADE_SHAKE_DURATION = .30;
+  const SPECTATOR_CAMERA_SPEED = 2600;
   const LARGE_FLAGPOLE_TOP = -230;
   const LARGE_FLAG_RAISED = LARGE_FLAGPOLE_TOP + 29;
   const FLAG_CLOTH = {
@@ -67,6 +68,7 @@
   };
   const COMMANDER_SCALE = 1.42;
   const TRAINING_CONTROLS = 'WASD 或方向键移动，J 普攻，K 技能，左 Shift 闪避';
+  const CAVALRY_CONTROLS = '骑兵持续奔跑，WASD 或方向键转向，J 骑枪轻刺，K 纵马冲锋，空格骑马跳跃';
   const COMMANDER_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 卷阵五枪，空中 J 下劈，K 横扫千军，长按 L 摇枪花，左 Shift 闪避';
   const MEDICINE_COLOR = '#a7edbf';
   const SPEAR_READY_TIP = 82;
@@ -119,11 +121,15 @@
   // Start each recording just before the blade accelerates through the shoulder and waist turns.
   const flourishSwings = [[.28, flourishSounds.shoulder], [1.34, flourishSounds.waist]];
   const launchedSpears = new Set();
+  const cavalryRig = globalThis.SkirmishCavalry;
   if (trainingMode === 'dummy') playerChoice.add(new Option('白袍小将', 'commander'));
   if (trainingMode === 'duel' || frontierMode) archer.load();
   if (trainingMode === 'duel') {
-    playerChoice.add(new Option('弓兵', 'bow'));
-    opponentChoice.add(new Option('弓兵', 'bow'));
+    cavalryRig.load();
+    for (const choice of [playerChoice, opponentChoice]) {
+      choice.add(new Option('弓兵', 'bow'));
+      choice.add(new Option('骑兵', 'cavalry'));
+    }
   }
   const commanderRig = commanderMode || trainingMode === 'dummy' ? globalThis.SkirmishCommander.create() : null;
   let battle = createBattle();
@@ -131,7 +137,7 @@
   fordArt.addEventListener('load', () => {
     if (!frontierMode && battle.arena.id !== 'plain') drawLand();
   }, { once: true });
-  if (!frontierMode) fordArt.src = raidMode ? './art/reed-ford-route.webp' : './art/reed-ford.webp';
+  if (!frontierMode) fordArt.src = './art/reed-ford.webp';
   const frontierSprites = {};
   const frontierGroundArt = frontierMode ? new Image() : null;
   const frontierRoadArt = frontierMode ? new Image() : null;
@@ -242,6 +248,7 @@
   let viewHeight = 1;
   let cameraX = 0;
   let cameraY = 0;
+  let cameraDrag = null;
   let showOverview = false;
   let paintedArena;
   let sx = 1;
@@ -286,8 +293,9 @@
   }
 
   function createBattle() {
-    const mode = frontierMode ? 'frontier' : raidMode ? 'raid' : trainingMode;
-    return rules.create({ arena: arenaChoice.value, mode, player: playerChoice.value, opponent: opponentChoice.value });
+    const mode = frontierMode ? 'frontier' : trainingMode;
+    return rules.create({ arena: arenaChoice.value, mode, spectator: spectatorMode,
+      player: playerChoice.value, opponent: opponentChoice.value });
   }
 
   function drawLand() {
@@ -882,7 +890,7 @@
   function drawWarning(unit, shape, progress) {
     const action = unit.action;
     const tint = frontierMode ? sides[unit.side].color : unit.side === 'enemy' ? '#ff9877' : '#ffe49e';
-    const line = shape.type === 'lunge' || shape.type === 'pierce' || shape.type === 'arrow';
+    const line = shape.type === 'lunge' || shape.type === 'pierce' || shape.type === 'arrow' || shape.type === 'charge';
     ctx.save();
     ctx.scale(sx, sy);
     ctx.translate(unit.x, unit.y);
@@ -1188,7 +1196,7 @@
         const facing = Math.abs(effect.dx) > .1 ? Math.sign(effect.dx) : source.facing;
         drawSlam(effect, progress, facing);
       }
-    } else if (shape.type !== 'arrow') {
+    } else if (shape.type !== 'arrow' && shape.type !== 'charge' && !shape.mountedThrust) {
       ctx.save();
       ctx.scale(sx, sy);
       ctx.translate(effect.x, effect.y);
@@ -1454,11 +1462,13 @@
   function drawUnit(unit, active, opacity = 1) {
     const x = unit.x * sx;
     const mounted = rules.isMounted(battle, unit);
-    const lift = reducedMotion || mounted ? 0 : rules.airHeight(unit.reaction);
-    const y = unit.y * sy - lift * spriteScale;
+    const cavalry = unit.profile.role === 'cavalry';
+    const lift = reducedMotion || (mounted && !cavalry) ? 0 : rules.airHeight(unit.reaction);
+    const y = unit.y * sy - (mounted ? 0 : lift) * spriteScale;
     const action = unit.action;
-    const axis = action?.facing ?? action?.dx ?? unit.facing;
-    if (unit.profile.role === 'commander') {
+    const axis = cavalry ? (reducedMotion ? unit.facing : cavalryRig.facingScale(unit))
+      : action?.facing ?? action?.dx ?? unit.facing;
+    if (unit.profile.role === 'commander' || cavalry) {
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
       ctx.translate(x, y);
@@ -1472,18 +1482,25 @@
       const horseGait = mounted && !reducedMotion ? (unit.gait || 0) * (1 - blend) : 0;
       let horseOffset = 0;
       if (mounted) {
-        const holdingReins = !action?.mounted && !unit.combo?.mounted;
-        const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height } : null;
+        const holdingReins = cavalry || (!action?.mounted && !unit.combo?.mounted);
+        const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height }
+          : lift ? { height: lift / COMMANDER_SCALE } : null;
         horseOffset = globalThis.SkirmishHorse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump);
         ctx.translate(0, horseOffset);
       } else {
         ellipse(ctx, 0, 3, 30, 8, '#170e0ca8');
       }
+      let pose = action?.hit && finishTime > 0
+        ? { ...unit, action: { ...action, left: Math.max(0, action.left - finishTime) } }
+        : unit;
+      if (cavalry) {
+        const targetMounted = rules.isMounted(battle, battle.units[1 - unit.index]);
+        const riderHeight = unit.hp > 0 ? cavalryRig.draw(ctx, pose, horseGait, lean, targetMounted) : 148;
+        ctx.restore();
+        return (riderHeight - horseOffset) * COMMANDER_SCALE;
+      }
       let air = 0;
       if (unit.hp > 0) {
-        let pose = action?.hit && finishTime > 0
-          ? { ...unit, action: { ...action, left: Math.max(0, action.left - finishTime) } }
-          : unit;
         if (unit.flourish && !reducedMotion) {
           const clash = battle.effects.findLast(effect => effect.type === 'impact' &&
             effect.contacts.some(contact => contact.target === unit.index && contact.flourishBlock));
@@ -1757,44 +1774,14 @@
       drawAidIcon(x, y - 8, 12, available);
       drawMapLabel(label, x, y + 15, available ? MEDICINE_COLOR : '#e1d0af');
     };
-    if (frontierMode) {
-      marker(battle.arena.aidStation, '养伤营帐', true);
-      for (const point of battle.frontier.points) {
-        if (point.owner !== unit.side) continue;
-        const available = frontier.medicineAvailable(battle, point, unit.side);
-        const seconds = Math.ceil(point.medicineRestockAt - battle.time);
-        const label = point.contested || point.claimant ? '补给暂停' : available ? '伤药补给' : `补药 ${seconds} 秒`;
-        marker(point, label, available);
-      }
-    } else if (battle.raid.wave >= 2 && !battle.raid.medicineTaken) {
-      marker(battle.arena.medicineCache, '伤药补给', true);
+    marker(battle.arena.aidStation, '养伤营帐', true);
+    for (const point of battle.frontier.points) {
+      if (point.owner !== unit.side) continue;
+      const available = frontier.medicineAvailable(battle, point, unit.side);
+      const seconds = Math.ceil(point.medicineRestockAt - battle.time);
+      const label = point.contested || point.claimant ? '补给暂停' : available ? '伤药补给' : `补药 ${seconds} 秒`;
+      marker(point, label, available);
     }
-  }
-
-  function drawRaidGate() {
-    if (!battle.raid?.engaged) return;
-    const wave = battle.arena.waves[battle.raid.wave];
-    const depths = wave.field.outline.filter(([x]) => x === wave.stop).map(([, y]) => y * sy);
-    const x = wave.stop * sx;
-    const top = Math.min(...depths);
-    const bottom = Math.max(...depths);
-    const height = 28 * spriteScale;
-    const side = 8 * spriteScale;
-    ctx.save();
-    ctx.strokeStyle = '#58422f';
-    ctx.lineWidth = 2 * spriteScale;
-    for (const y of [top, bottom]) {
-      ellipse(ctx, x, y, side, 3 * spriteScale, '#40301c77');
-      ctx.fillStyle = '#6e5139';
-      ctx.fillRect(x - side / 3, y - height, side * 2 / 3, height);
-      path(ctx, '#bf7950', [x, y - height], [x + side * 2, y - height + 3],
-        [x + side, y - height + 10], [x, y - height + 8]);
-    }
-    ctx.beginPath();
-    ctx.moveTo(x, top - height * .55);
-    ctx.quadraticCurveTo(x + side * 1.25, (top + bottom - height) / 2, x, bottom - height * .55);
-    ctx.stroke();
-    ctx.restore();
   }
 
   function extendLandscapeEdges(dx, dy) {
@@ -2128,7 +2115,7 @@
     if (point.type === 'plaza') drawKeepStandard(point, raising, progress, snap);
     else drawRegularPostStandard(point, raising, progress, snap);
     ctx.font = '600 13px "Microsoft YaHei", sans-serif';
-    const label = point.contested && Math.hypot(active.x - point.x, active.y - point.y) < 286
+    const label = point.contested && (!active || Math.hypot(active.x - point.x, active.y - point.y) < 286)
       ? `${point.name} · 争夺中` : point.name;
     const width = ctx.measureText(label).width + 14;
     ctx.fillStyle = '#533c27';
@@ -2147,7 +2134,7 @@
     ctx.textBaseline = 'alphabetic';
     for (const capture of captures.values()) {
       const remaining = capture.life - finishTime;
-      if (capture.side !== 'ally' || remaining <= 0) continue;
+      if ((!spectatorMode && capture.side !== 'ally') || remaining <= 0) continue;
       const point = battle.frontier.points[capture.post];
       if (point.owner !== capture.side) continue;
       const { marker } = point;
@@ -2156,7 +2143,7 @@
         ctx.globalAlpha = Math.min(1, remaining / .32);
         const flagTop = point.type === 'plaza' ? LARGE_FLAGPOLE_TOP - 20 : -152;
         drawMapLabel(`${point.name}已拿下`, marker.x * sx + 15 * spriteScale, marker.y * sy + flagTop * spriteScale,
-          sides.ally.color);
+          sides[capture.side].color);
       }
       const depot = battle.arena.buildings.find(building => building.supplyPost === capture.post);
       if (depot && age >= .26 && !point.contested && !point.claimant && onCamera(depot, 30)) {
@@ -2336,17 +2323,26 @@
     drawMapLabel(label, x, y - 140 * scale, '#f8dfa2');
   }
 
-  function drawFrontierMap(active, full, captures) {
-    const { width, height, field, roads, camps, buildings, obstacles } = battle.arena;
-    const mapWidth = full ? Math.min(viewWidth - 32, (viewHeight - 62) * width / height)
+  function frontierMapLayout(full) {
+    const { width, height } = battle.arena;
+    const overviewTop = spectatorMode ? 32 : 44;
+    const overviewBottom = spectatorMode ? 56 : 18;
+    const overviewHeight = viewHeight - overviewTop - overviewBottom;
+    const mapWidth = full ? Math.min(viewWidth - 32, overviewHeight * width / height)
       : Math.min(171, viewWidth * .34, viewHeight * .30 * width / height);
     const mapHeight = mapWidth * height / width;
     const x = full ? (viewWidth - mapWidth) / 2 : viewWidth - mapWidth - 14;
-    const y = full ? (viewHeight - mapHeight) / 2 + 13 : viewHeight - mapHeight - 14;
+    const y = full ? overviewTop + (overviewHeight - mapHeight) / 2 : viewHeight - mapHeight - 14;
     const inset = full ? 0 : 7;
     const scale = (mapHeight - 2 * inset) / height;
-    const px = worldX => (mapWidth - width * scale) / 2 + worldX * scale;
-    const py = worldY => inset + worldY * scale;
+    return { x, y, mapWidth, mapHeight, scale, insetX: (mapWidth - width * scale) / 2, insetY: inset };
+  }
+
+  function drawFrontierMap(active, full, captures) {
+    const { field, roads, camps, buildings, obstacles } = battle.arena;
+    const { x, y, mapWidth, mapHeight, scale, insetX, insetY } = frontierMapLayout(full);
+    const px = worldX => insetX + worldX * scale;
+    const py = worldY => insetY + worldY * scale;
     ctx.save();
     if (full) {
       ctx.fillStyle = '#1c211c';
@@ -2354,7 +2350,7 @@
       ctx.font = '600 16px "Microsoft YaHei", sans-serif';
       ctx.fillStyle = '#f6e4c1';
       ctx.textAlign = 'center';
-      ctx.fillText('雁回关全图 · 战斗暂停', viewWidth / 2, 25);
+      ctx.fillText(spectatorMode ? '雁回关全图 · 点击跳转并继续观战' : '雁回关全图 · 战斗暂停', viewWidth / 2, 25);
     }
     ctx.translate(x, y);
     ctx.fillStyle = '#201a21eb';
@@ -2388,7 +2384,7 @@
       const flagX = px(point.x);
       const flagY = py(point.y);
       const capture = captures.get(point.name);
-      if (point.owner === 'ally' && capture?.side === 'ally') {
+      if (capture?.side === point.owner && (spectatorMode || point.owner === 'ally')) {
         const age = (capture.duration - capture.life + finishTime) / .60;
         if (age < 1) {
           const radius = size * (reducedMotion ? .9 : .75 + age * .8);
@@ -2404,7 +2400,7 @@
         [flagX + size * .43, flagY - size * .58], [flagX + size * .66, flagY - size * .34],
         [flagX - size / 2, flagY - size * .45]);
       if (full) drawMapLabel(point.name, flagX, flagY - 21, postColor(point));
-      if (active.medicine && active.hp > 0 && frontier.medicineAvailable(battle, point, active.side)) {
+      if (active?.medicine && active.hp > 0 && frontier.medicineAvailable(battle, point, active.side)) {
         drawAidIcon(flagX + (full ? 13 : 6), flagY + (full ? 8 : 3), full ? 8 : 4, true);
       }
     }
@@ -2414,7 +2410,7 @@
       ellipse(ctx, px(camp.x), py(camp.y), full ? 7 : 4, full ? 7 : 4, color);
       if (full) drawMapLabel(`${camp.name} ${Math.ceil(gate.hp / gate.maxHp * 100)}%`, px(camp.x), py(camp.y) - 14, color);
     }
-    if (full && active.medicine && active.hp > 0) {
+    if (full && active?.medicine && active.hp > 0) {
       const station = battle.arena.aidStation;
       drawAidIcon(px(station.x), py(station.y), 8, true);
     }
@@ -2425,13 +2421,13 @@
       ctx.fillRect(px(unit.x) - size / 2, py(unit.y) - size / 2, size, size);
     }
     const { horse } = battle.frontier;
-    if (horse.rider === null) {
+    if (!spectatorMode && horse.rider === null) {
       const x = px(horse.x);
       const y = py(horse.y);
       ellipse(ctx, x, y, full ? 4 : 2.2, full ? 4 : 2.2, '#dbaf70');
       if (full) drawMapLabel('坐骑', x, y + 19, '#f8dfa2');
     }
-    if (active.hp > 0) ellipse(ctx, px(active.x), py(active.y), 3.5, 3.5, '#fff0ae');
+    if (active?.hp > 0) ellipse(ctx, px(active.x), py(active.y), 3.5, 3.5, '#fff0ae');
     ctx.restore();
   }
 
@@ -2466,7 +2462,6 @@
     }
     ctx.drawImage(landscape, cameraX * landScale, cameraY * landScale, WIDTH * landScale, cameraHeight * landScale, 0, 0, viewWidth, viewHeight);
     ctx.translate(-cameraX * sx, -cameraY * sy);
-    drawRaidGate();
     if (frontierMode) {
       drawFrontierVerge(sx, sy);
     }
@@ -2476,7 +2471,22 @@
     const ordered = units.sort((a, b) => a.y - b.y);
     for (const unit of ordered) {
       const action = unit.action;
-      if (action?.kind === 'skill' && !action.hit) {
+      if (action?.charge) {
+        if (action.left > action.rush) {
+          drawWarning(unit, rules.area(unit), 1 - (action.left - action.rush) / action.windup);
+        } else if (!reducedMotion) {
+          ctx.save();
+          ctx.translate(unit.x * sx, unit.y * sy);
+          ctx.rotate(Math.atan2(action.dy * sy, action.dx * sx));
+          for (let i = 0; i < 4; i++) {
+            const trail = ((unit.horseCycle || 0) + i * .25) % 1;
+            ctx.globalAlpha = (1 - trail) * .48;
+            ellipse(ctx, -30 - trail * 115, (i % 2 ? 1 : -1) * (5 + trail * 13),
+              9 + trail * 20, 4 + trail * 3, '#c9a578');
+          }
+          ctx.restore();
+        }
+      } else if (action?.kind === 'skill' && !action.hit) {
         drawWarning(unit, rules.area(unit), Math.max(0, Math.min(1, 1 - action.left / action.windup)));
       }
     }
@@ -2492,7 +2502,7 @@
       .map(point => ({ ...point.marker, capturePost: point })) : [];
     const horse = battle.frontier?.horse;
     const scenery = frontierMode ? [...ordered, ...visibleBuildings, ...visibleBoulders, ...visibleFlags] : ordered;
-    if (horse?.rider === null && onCamera(horse, 200)) scenery.push(horse);
+    if (!spectatorMode && horse?.rider === null && onCamera(horse, 200)) scenery.push(horse);
     if (frontierMode) scenery.sort(byFrontierFoot);
     for (const unit of scenery) {
       if (unit.capturePost) {
@@ -2515,7 +2525,8 @@
         drawFrontierGate(unit);
         continue;
       }
-      if (unit.hp <= 0 && (frontierMode || (commanderMode && unit.side === 'enemy'))) {
+      if (unit.hp <= 0 && (frontierMode || (commanderMode && unit.side === 'enemy') ||
+          (trainingMode === 'duel' && unit.reaction?.tumble))) {
         const impact = battle.effects.findLast(e => e.type === 'impact' && e.contacts.some(c => c.target === unit.index));
         if (!impact) continue;
         const contact = impact.contacts.find(c => c.target === unit.index);
@@ -2532,7 +2543,7 @@
         }
         ctx.translate(unit.x * sx, unit.y * sy);
         const travel = sweep ? (contact.guarded ? 88 : 162) * t * (2 - t)
-          : launch && impact.shape.finisher ? 105 * t * (2 - t) : 45 * t;
+          : launch && (impact.shape.finisher || impact.shape.type === 'charge') ? 105 * t * (2 - t) : 45 * t;
         ctx.translate(contact.dx * travel * sx, contact.dy * travel * sy - lift * spriteScale);
         ctx.rotate(reducedMotion ? 0 : contact.dx * t * .65);
         ctx.globalAlpha = 1 - t;
@@ -2595,7 +2606,7 @@
     const weapon = document.createElement('span');
     weapon.className = 'weapon-badge';
     weapon.setAttribute('aria-hidden', 'true');
-    weapon.textContent = unit.dummy ? '靶' : WEAPON_BADGE[unit.profile.weapon];
+    weapon.textContent = unit.dummy ? '靶' : unit.profile.role === 'cavalry' ? '骑' : WEAPON_BADGE[unit.profile.weapon];
     name.append(weapon, unit.profile.name);
     top.append(name);
     if (selectable) {
@@ -2622,7 +2633,7 @@
   function buildCards() {
     allyCards.replaceChildren();
     enemyCards.replaceChildren();
-    return raidMode || frontierMode ? [] : battle.units.map(createCard);
+    return frontierMode ? [] : battle.units.map(createCard);
   }
 
   let cards = buildCards();
@@ -2635,22 +2646,23 @@
     const showResult = finished && finishTime >= .30;
     const aiDuel = battle.aiDuel;
     const fighter = rules.player(battle);
-    const attackStage = fighter.action?.attackStage || 0;
-    const aerial = Boolean(fighter.action?.aerial);
+    const attackStage = fighter?.action?.attackStage || 0;
+    const aerial = Boolean(fighter?.action?.aerial);
     const mounted = rules.isMounted(battle, fighter);
-    const mountedJumping = Boolean(fighter.jump?.mounted);
-    const medicine = fighter.hp > 0 ? fighter.medicine : null;
+    const cavalry = fighter?.profile.role === 'cavalry';
+    const mountedJumping = Boolean(fighter?.jump?.mounted);
+    const medicine = fighter?.hp > 0 ? fighter.medicine : null;
     const canBandage = rules.canBandage(battle) && !showOverview;
     const bandaging = medicine?.bandageLeft > 0;
     const resting = medicine?.campTime > 0;
     const readyForMedicine = medicine?.carried ? '1/1' : '0/1';
-    const raid = battle.raid;
-    const armyCounts = frontierMode ? battle.arena.camps.map(({ side }) => rules.count(battle, side)) : null;
+    const armyCounts = frontierMode ? battle.arena.camps.map(({ side }) => frontier.soldierCount(battle, side)) : null;
     const supplies = frontierMode ? battle.arena.camps.map(({ side }) => Math.floor(battle.frontier.armies[side].grain + .0001)) : [];
     const gateHealth = frontierMode ? battle.arena.camps.map(({ side }) => battle.units[battle.frontier.armies[side].gate].hp) : [];
     const roster = armyCounts ? armyCounts.join('/') : battle.units.map(unit => `${unit.hp}/${cooldownText(unit.skillCooldown)}`).join('|');
-    const medicineState = `${Boolean(medicine)}|${canBandage}|${bandaging}|${resting}|${readyForMedicine}|${fighter.hp === fighter.maxHp}`;
-    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${raid?.wave}|${raid?.engaged}|${roster}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter.skillCooldown)}|${cooldownText(fighter.dashCooldown)}|${cooldownText(fighter.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}`;
+    const recruitReady = frontierMode && !spectatorMode && frontier.availableRecruits(battle, 'ally', false) > 0;
+    const medicineState = `${Boolean(medicine)}|${canBandage}|${bandaging}|${resting}|${readyForMedicine}|${fighter?.hp === fighter?.maxHp}`;
+    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${roster}|${recruitReady}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter?.skillCooldown)}|${cooldownText(fighter?.dashCooldown)}|${cooldownText(fighter?.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}`;
     if (snapshot === lastHUD) return;
     lastHUD = snapshot;
     const playing = battle.phase === 'fighting';
@@ -2660,25 +2672,28 @@
       ? { victory: `青方${battle.units[0].profile.name}获胜`, defeat: `赤方${battle.units[1].profile.name}获胜`, draw: '平局' }[battle.phase]
       : frontierMode
       ? battle.winner ? `${battle.arena.camps.find(camp => camp.side === battle.winner).name}获胜` : '雁回关 · 未分胜负'
-      : (raidMode
-      ? { victory: '已突破渡口', defeat: '白袍小将战败' }
-      : trainingMode
+      : (trainingMode
       ? { victory: '挑战获胜', defeat: '对手获胜', draw: '平局' }
       : { victory: '青玉军获胜', defeat: '赤旗军获胜', draw: '平局' })[battle.phase];
     clock.textContent = battle.phase === 'ready' ? '列阵待发' : `${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}`;
-    const observing = aiDuel || (frontierMode && armyCounts[0] === 0);
+    const observing = aiDuel || (frontierMode && armyCounts[0] === 0 && !fighter?.hp);
     if (trainingMode === 'duel') {
       gameShell.toggleAttribute('data-ai-duel', aiDuel);
       byId('skirmish-ally-name').textContent = aiDuel ? '青方' : '我方';
       byId('skirmish-enemy-name').textContent = aiDuel ? '赤方' : '对手';
-      canvas.setAttribute('aria-label', aiDuel ? 'AI 对练，青方和赤方自动交手' : TRAINING_CONTROLS);
+      canvas.setAttribute('aria-label', aiDuel ? 'AI 对练，青方和赤方自动交手'
+        : cavalry ? CAVALRY_CONTROLS : TRAINING_CONTROLS);
     }
     if (frontierMode) {
       for (const [i, { side }] of battle.arena.camps.entries()) {
         byId(`frontier-${side}`).textContent = armyCounts[i];
-        byId(`frontier-${side}-grain`).textContent = gateHealth[i] ? `粮 ${supplies[i]}` : '寨破';
+        byId(`frontier-${side}`).title = `士兵 ${armyCounts[i]} / ${frontier.ARMY_CAP}，将领另计`;
+        const grain = byId(`frontier-${side}-grain`);
+        grain.textContent = gateHealth[i] ? `粮 ${supplies[i]}` : '寨破';
+        grain.title = gateHealth[i] ? `每秒产粮 ${battle.frontier.armies[side].income.toFixed(1)}，库存上限 ${frontier.GRAIN_CAP}` : '寨破';
       }
-      frontierRecruit.disabled = !playing || showOverview || gateHealth[0] <= 0 || supplies[0] < frontier.RECRUIT_COST || armyCounts[0] >= frontier.ARMY_CAP;
+      if (spectatorMode) return;
+      frontierRecruit.disabled = !playing || showOverview || !recruitReady;
       objective.hidden = !playing;
       const target = battle.frontier.armies.ally.attackCamp;
       const secondary = battle.frontier.armies.ally.secondaryAttackCamp;
@@ -2699,13 +2714,6 @@
       allyCount.textContent = rules.count(battle, 'ally');
       enemyCount.textContent = rules.count(battle, 'enemy');
     }
-    if (raid) {
-      const next = battle.arena.waves[raid.wave];
-      objective.hidden = !playing;
-      const text = raid.engaged ? `击退步卒 · 剩余 ${rules.count(battle, 'enemy')} 人`
-        : next ? `向右前进 · ${next.name}` : '向右通过渡口木门';
-      if (objective.textContent !== text) objective.textContent = text;
-    }
     for (const unit of battle.units) {
       const view = cards[unit.index];
       if (!view) continue;
@@ -2719,6 +2727,7 @@
       }
     }
     selected.textContent = aiDuel ? 'AI 对练 · 观战' : observing ? '观战' : `操控 · ${fighter.profile.name}${mounted ? '（骑乘）' : ''}`;
+    byId('skirmish-move-label').textContent = cavalry ? '转向 · 持续奔跑' : '移动';
     jumpHint.hidden = observing || mounted || !fighter.profile.airAttack;
     horseJumpHint.hidden = observing || !mounted;
     flourishHint.hidden = observing || mounted || !fighter.profile.flourish;
@@ -2733,15 +2742,18 @@
     medicineCount.textContent = readyForMedicine;
     if (trainingMode === 'dummy') canvas.setAttribute('aria-label', fighter.profile.role === 'commander'
       ? COMMANDER_CONTROLS : '方向键移动，J 普攻，K 技能，左 Shift 闪避');
-    const attackCount = mounted ? mountedCombo.attacks.length : fighter.profile.attacks.length;
+    const attackCount = mounted && !cavalry ? mountedCombo.attacks.length : fighter.profile.attacks.length;
     const bow = fighter.profile.weapon === 'bow';
-    buttons.attack.querySelector('b').textContent = bow ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
+    buttons.attack.querySelector('b').textContent = bow || cavalry ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
       : attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : mounted ? mountedCombo.NAME : '普攻';
-    buttons.attack.querySelector('small').textContent = bow ? '自动瞄准对手，可按住连射' : '按住 J 或补按接招';
+    buttons.attack.querySelector('small').textContent = bow ? '自动瞄准对手，可按住连射'
+      : cavalry ? '沿骑行方向轻刺，按住 J 可连续出枪' : '按住 J 或补按接招';
     buttons.skill.querySelector('b').textContent = fighter.profile.skill.name;
     buttons.skill.querySelector('small').textContent = fighter.profile.skill.description;
+    buttons.dash.hidden = cavalry;
     for (const [kind, button] of Object.entries(buttons)) {
-      button.disabled = !playing || observing || showOverview || (mounted && (kind !== 'attack' || mountedJumping));
+      button.disabled = !playing || observing || showOverview ||
+        (mounted && (mountedJumping || (kind !== 'attack' && !(cavalry && kind === 'skill'))));
       button.querySelector('output').textContent = cooldownText(fighter[`${kind}Cooldown`]);
     }
   }
@@ -2895,6 +2907,15 @@
       playLungeSound('ready');
       return;
     }
+    if (effect.shape?.type === 'charge') {
+      if (soundEnabled && audio?.state === 'running') {
+        const now = audio.currentTime;
+        tone(now, 'triangle', 86, 49, .10, .14);
+        tone(now + .12, 'triangle', 96, 47, .13, .17);
+        breath(now + .12, 'lowpass', 720, .10, .24);
+      }
+      return;
+    }
     if (effect.kind === 'skill' && effect.shape?.type === 'shield_bash') {
       playSwordAndShieldSound(shieldSounds, 'ready');
     }
@@ -2928,6 +2949,15 @@
   }
 
   function soundImpact(effect, solidHit, blocked) {
+    if (effect.shape.type === 'charge') {
+      if (blocked) playSwordAndShieldSound(shieldSounds, 'block');
+      if (solidHit && soundEnabled && audio?.state === 'running') {
+        const now = audio.currentTime;
+        tone(now, 'sine', 112, 34, .30, .25);
+        breath(now, 'lowpass', 720, .12, .20);
+      }
+      return;
+    }
     if (effect.shape.type === 'arrow') {
       if (blocked) playSwordAndShieldSound(shieldSounds, 'block');
       if (solidHit && soundEnabled && audio?.state === 'running') {
@@ -3003,6 +3033,7 @@
       if (effect.type === 'cue' && effect.id > lastCue) {
         lastCue = effect.id;
         if (effect.cue === 'capture-supply') {
+          if (spectatorMode) continue;
           grainArrival?.cancel();
           grainArrival = byId('frontier-ally-grain').animate([
             { color: '#fff0b5', transform: reducedMotion ? 'none' : 'translateY(-3px) scale(1.16)' },
@@ -3052,7 +3083,7 @@
   function nearBattleAudio({ x, y }) {
     if (!frontierMode) return true;
     const fighter = rules.player(battle);
-    if (fighter.hp <= 0) return onCamera({ x, y }, 0);
+    if (!fighter || fighter.hp <= 0) return onCamera({ x, y }, 0);
     return Math.hypot(x - fighter.x, y - fighter.y) < 530;
   }
 
@@ -3093,7 +3124,7 @@
 
   function restart(startNow) {
     const aiDuel = battle.aiDuel;
-    keys.clear();
+    clearControls();
     launchedSpears.clear();
     stopCombatSounds();
     grainArrival?.cancel();
@@ -3120,6 +3151,7 @@
     if (open) shell.dataset.overview = '';
     else delete shell.dataset.overview;
     frontierMapToggle.setAttribute('aria-pressed', String(open));
+    canvas.style.cursor = '';
     clearControls();
     syncHUD();
   }
@@ -3134,26 +3166,33 @@
       if (!event.repeat) setOverview(!showOverview);
       return;
     }
-    if (frontierMode && event.code === 'KeyR') {
+    if (frontierMode && !spectatorMode && event.code === 'KeyR') {
       event.preventDefault();
       if (!event.repeat && !showOverview) rules.reinforce(battle);
       return;
     }
-    if (frontierMode && event.code === 'KeyE') {
+    if (frontierMode && !spectatorMode && event.code === 'KeyE') {
       event.preventDefault();
       if (!event.repeat && !showOverview) rules.toggleMount(battle);
       return;
     }
-    if ((raidMode || frontierMode) && event.code === 'KeyH') {
+    if (frontierMode && !spectatorMode && event.code === 'KeyH') {
       event.preventDefault();
       if (!event.repeat && !showOverview) rules.bandage(battle);
       return;
     }
     if (showOverview || !controlKeys.has(event.code)) return;
+    if (spectatorMode && event.code !== 'Space') {
+      if (movementKeys.includes(event.code)) {
+        event.preventDefault();
+        keys.add(event.code);
+      }
+      return;
+    }
     if (battle.aiDuel && (battle.phase === 'fighting' || event.code !== 'Space')) return;
     if (event.code === 'KeyL' && (!rules.player(battle).profile.flourish || (event.repeat && !keys.has('KeyL')))) return;
     if (event.code === 'Space' && ['skirmish-start', 'skirmish-ai-start', 'skirmish-retry'].includes(event.target.id)) return;
-    if (event.code === 'Space' && battle.phase === 'fighting' && !rules.player(battle).profile.airAttack &&
+    if (event.code === 'Space' && battle.phase === 'fighting' && !rules.player(battle)?.profile.airAttack && !rules.isMounted(battle) &&
         event.target.closest?.('button, a')) return;
     event.preventDefault();
     keys.add(event.code);
@@ -3177,6 +3216,7 @@
   });
   function clearControls() {
     keys.clear();
+    stopSpectatorDrag();
     rules.clearInput(battle);
   }
   window.addEventListener('blur', clearControls);
@@ -3239,39 +3279,77 @@
     }
   }
 
-  function setupRaid() {
-    if (!raidMode) return;
-    const title = '苇渡破阵';
-    document.querySelector('.skirmish-shell').dataset.raid = '';
-    document.title = `乱世先锋：${title}`;
-    byId('skirmish-mode').textContent = '单人关卡';
-    byId('skirmish-title').textContent = title;
-    byId('skirmish-description').textContent = '沿沙滩向右推进，击退三批步卒后抵达渡口木门。';
-    byId('skirmish-start').firstChild.textContent = '进入关卡 ';
-    byId('skirmish-retry').firstChild.textContent = '再闯一次 ';
-    byId('skirmish-ally-name').textContent = '白袍小将';
-    byId('skirmish-enemy-name').textContent = '步卒';
-    arenaChoice.closest('label').hidden = true;
-    canvas.setAttribute('aria-label', `苇渡破阵，${COMMANDER_CONTROLS}，H 使用伤药`);
-  }
-
   function setupFrontier() {
     if (!frontierMode) return;
-    const shell = document.querySelector('.skirmish-shell');
-    shell.dataset.frontier = '';
-    shell.setAttribute('aria-label', '乱世先锋 四军争关');
-    document.title = '乱世先锋：四军争关';
+    const mode = spectatorMode ? '四军争关 · 观察者' : '四军争关';
+    gameShell.dataset.frontier = '';
+    gameShell.setAttribute('aria-label', `乱世先锋 ${mode}`);
+    document.title = `乱世先锋：${mode}`;
     byId('skirmish-armies').hidden = true;
     byId('frontier-armies').hidden = false;
     frontierTools.hidden = false;
-    frontierRecruit.setAttribute('aria-label', `${frontier.RECRUIT_COST} 军粮征兵`);
-    byId('skirmish-mode').textContent = '四军争关';
+    frontierRecruit.setAttribute('aria-label', '每名士兵花费 4 军粮，每批最多 3 人');
+    byId('skirmish-mode').textContent = mode;
     byId('skirmish-title').textContent = battle.arena.name;
     byId('skirmish-description').textContent = '夺据点、攻主寨。西南营寨门外备有坐骑，靠近后按 E 上马。';
     byId('skirmish-start').firstChild.textContent = '出关迎战 ';
     byId('skirmish-retry').firstChild.textContent = '再战雁回关 ';
     arenaChoice.closest('.training-loadout').hidden = true;
     canvas.setAttribute('aria-label', `四军争关，${COMMANDER_CONTROLS}，E 上下马，H 使用伤药，M 全图，R 征兵`);
+    const modeLink = byId('frontier-mode-link');
+    modeLink.hidden = false;
+    if (!spectatorMode) return;
+    gameShell.dataset.spectator = '';
+    modeLink.textContent = '操控白袍小将';
+    modeLink.href = './skirmish.html?level=frontier';
+    frontierRecruit.hidden = true;
+    selected.textContent = '观察者';
+    byId('skirmish-move-label').textContent = '快速移动镜头';
+    byId('frontier-spectator-hint').hidden = false;
+    byId('skirmish-description').textContent = '四军自动交战。按住鼠标左键拖动战场，或点击地图跳转。';
+    byId('skirmish-start').firstChild.textContent = '开始观战 ';
+    byId('skirmish-retry').firstChild.textContent = '再观一局 ';
+    canvas.setAttribute('aria-label', '四军争关观察者，鼠标左键拖动战场，WASD 或方向键快速移动镜头，点击小地图跳转，M 打开全图');
+
+    let pressedMap = false;
+    canvas.addEventListener('pointerdown', event => {
+      if (!event.isPrimary || event.button !== 0) return;
+      pressedMap = Boolean(frontierMapPoint(event));
+      if (pressedMap || showOverview || event.pointerType !== 'mouse') return;
+      event.preventDefault();
+      cameraDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+      canvas.style.cursor = 'grabbing';
+    });
+    canvas.addEventListener('pointermove', event => {
+      if (!cameraDrag) canvas.style.cursor = frontierMapPoint(event) ? 'pointer' : '';
+    });
+    document.addEventListener('pointermove', event => {
+      if (cameraDrag?.pointerId !== event.pointerId) return;
+      if (!(event.buttons & 1)) {
+        stopSpectatorDrag();
+        return;
+      }
+      const { clientX, clientY } = event;
+      positionSpectatorCamera(cameraX - (clientX - cameraDrag.x) / sx, cameraY - (clientY - cameraDrag.y) / sy);
+      cameraDrag.x = clientX;
+      cameraDrag.y = clientY;
+    });
+    for (const type of ['pointerup', 'pointercancel']) {
+      document.addEventListener(type, event => {
+        if (cameraDrag?.pointerId === event.pointerId) stopSpectatorDrag();
+      });
+    }
+    canvas.addEventListener('pointerleave', () => {
+      if (!cameraDrag) canvas.style.cursor = '';
+    });
+    canvas.addEventListener('click', event => {
+      if (!pressedMap) return;
+      pressedMap = false;
+      const point = frontierMapPoint(event);
+      if (!point) return;
+      positionSpectatorCamera(point.x - WIDTH / 2, point.y - cameraHeight / 2);
+      if (showOverview) setOverview(false);
+    });
   }
 
   function syncArena() {
@@ -3279,16 +3357,47 @@
     const practice = trainingMode === 'dummy' || commanderMode;
     arenaChoice.options[0].textContent = practice ? '青竹校场' : '落日原';
     const name = arena.id === 'plain' && practice ? '青竹校场' : arena.name;
-    const mode = { dummy: '练招', commander: '破阵', duel: '一对一', battle: '武将演武', raid: '单人关卡', frontier: '四军争关' }[battle.mode];
+    const mode = { dummy: '练招', commander: '破阵', duel: '一对一', battle: '武将演武', frontier: '四军争关' }[battle.mode];
     byId('skirmish-location').textContent = `${name} · ${mode}`;
     drawLand();
   }
 
+  function frontierMapPoint(event) {
+    const bounds = canvas.getBoundingClientRect();
+    const { x, y, mapWidth, mapHeight, scale, insetX, insetY } = frontierMapLayout(showOverview);
+    const localX = event.clientX - bounds.left - x;
+    const localY = event.clientY - bounds.top - y;
+    if (localX < 0 || localY < 0 || localX > mapWidth || localY > mapHeight) return null;
+    return { x: (localX - insetX) / scale, y: (localY - insetY) / scale };
+  }
+
+  function positionSpectatorCamera(x, y) {
+    cameraX = Math.max(0, Math.min(battle.arena.width - WIDTH, x));
+    cameraY = Math.max(0, Math.min(battle.arena.height - cameraHeight, y));
+  }
+
+  function stopSpectatorDrag() {
+    if (!cameraDrag) return;
+    cameraDrag = null;
+    canvas.style.cursor = '';
+  }
+
   function updateCamera(dt, immediate = false) {
-    if (!raidMode && !frontierMode) return;
+    if (!frontierMode) return;
+    if (spectatorMode) {
+      if (immediate) {
+        const [pass] = battle.frontier.points;
+        positionSpectatorCamera(pass.x - WIDTH / 2, pass.y - cameraHeight / 2);
+      } else {
+        const { x, y } = inputDirection();
+        const step = dt * SPECTATOR_CAMERA_SPEED / Math.max(1, Math.hypot(x, y));
+        positionSpectatorCamera(cameraX + x * step, cameraY + y * step);
+      }
+      return;
+    }
     const fighter = rules.player(battle);
     let { x, y } = fighter;
-    if (frontierMode && fighter.hp <= 0) {
+    if (fighter.hp <= 0) {
       const home = battle.units[battle.frontier.armies.ally.gate];
       const survivors = home.hp > 0 ? [home] : battle.units.filter(unit => unit.hp > 0);
       if (survivors.length) {
@@ -3296,8 +3405,8 @@
         y = survivors.reduce((sum, unit) => sum + unit.y, 0) / survivors.length;
       }
     }
-    const targetX = Math.min(battle.arena.width - WIDTH, Math.max(0, x - WIDTH * (frontierMode ? .5 : .40)));
-    const targetY = frontierMode ? Math.min(battle.arena.height - cameraHeight, Math.max(0, y - cameraHeight * .56)) : 0;
+    const targetX = Math.min(battle.arena.width - WIDTH, Math.max(0, x - WIDTH / 2));
+    const targetY = Math.min(battle.arena.height - cameraHeight, Math.max(0, y - cameraHeight * .56));
     const follow = immediate || reducedMotion ? 1 : Math.min(1, dt * 9);
     cameraX += (targetX - cameraX) * follow;
     cameraY += (targetY - cameraY) * follow;
@@ -3319,11 +3428,21 @@
     // The rules may switch control after resolving this frame's hits.
     const controlledAtImpact = battle.aiDuel ? null : battle.selected;
     const fighter = rules.player(battle);
-    const hero = fighter.profile.role === 'commander' ? fighter : null;
+    const hero = fighter?.profile.role === 'commander' ? fighter : null;
     const previousFlourishPhase = hero?.flourish?.phase ?? 0;
     const oldX = hero?.x;
     const oldY = hero?.y;
+    const riders = reducedMotion ? [] : trainingMode === 'duel'
+      ? battle.units.filter(unit => rules.isMounted(battle, unit)) : hero && rules.isMounted(battle, hero) ? [hero] : [];
+    const ridingPositions = riders.map(unit => ({ unit, x: unit.x, y: unit.y }));
     if (dt > frozen) rules.step(battle, dt - frozen, inputDirection());
+    for (const { unit, x, y } of ridingPositions) {
+      if (unit.profile.role === 'cavalry') cavalryRig.updateTurn(unit, dt);
+      const travel = unit.moving ? Math.hypot(unit.x - x, unit.y - y) : 0;
+      if (travel > .001) unit.horseCycle = ((unit.horseCycle || 0) + travel / globalThis.SkirmishHorse.strideLength) % 1;
+      const gait = travel > .001 ? 1 : 0;
+      unit.gait = (unit.gait || 0) + (gait - (unit.gait || 0)) * Math.min(1, dt * 14);
+    }
     if (hero && !reducedMotion) {
       if (hero.flourish) {
         hero.flourishExit = { phase: hero.flourish.phase, facing: hero.facing, weight: 1 };
@@ -3335,19 +3454,16 @@
       const dy = (hero.y - oldY) * sy;
       const action = hero.action;
       const mounted = rules.isMounted(battle, hero);
-      const attackStep = action && !mounted;
-      const distance = hero.moving ? (attackStep ? Math.abs(dy) : Math.hypot(dx, dy)) : 0;
-      const retreating = hero.flourish && dx * hero.facing < 0;
-      if (mounted && hero.moving) {
-        const travel = Math.hypot(hero.x - oldX, hero.y - oldY);
-        hero.horseCycle = ((hero.horseCycle || 0) + travel / globalThis.SkirmishHorse.strideLength) % 1;
+      if (!mounted) {
+        const distance = hero.moving ? (action ? Math.abs(dy) : Math.hypot(dx, dy)) : 0;
+        const retreating = hero.flourish && dx * hero.facing < 0;
+        hero.phase = (hero.phase || 0) + 2 * Math.PI * (retreating ? -distance : distance) / (commanderRig.strideLength * spriteScale * COMMANDER_SCALE);
+        const gait = distance > .001 ? (action || hero.medicine?.bandageLeft > 0 ? .36 : hero.flourish ? .62 : 1) : 0;
+        hero.gait = (hero.gait || 0) + (gait - (hero.gait || 0)) * Math.min(1, dt * 14);
       }
-      hero.phase = (hero.phase || 0) + 2 * Math.PI * (retreating ? -distance : distance) / (commanderRig.strideLength * spriteScale * COMMANDER_SCALE);
-      const gait = distance > .001 ? (attackStep || hero.medicine?.bandageLeft > 0 ? .36 : hero.flourish ? .62 : 1) : 0;
-      hero.gait = (hero.gait || 0) + (gait - (hero.gait || 0)) * Math.min(1, dt * 14);
     }
     updateCamera(dt);
-    if (playing && battle.phase !== 'fighting') keys.clear();
+    if (playing && battle.phase !== 'fighting') clearControls();
     if (battle.phase !== 'fighting' && battle.phase !== 'ready') {
       finishTime += commanderMode ? (playing ? 0 : dt - frozen) : dt;
     }
@@ -3360,7 +3476,6 @@
   }
 
   setupTraining();
-  setupRaid();
   setupFrontier();
   for (const choice of [arenaChoice, playerChoice, opponentChoice]) {
     choice.addEventListener('focus', clearControls);
