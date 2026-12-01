@@ -2661,8 +2661,11 @@
     const gateHealth = frontierMode ? battle.arena.camps.map(({ side }) => battle.units[battle.frontier.armies[side].gate].hp) : [];
     const roster = armyCounts ? armyCounts.join('/') : battle.units.map(unit => `${unit.hp}/${cooldownText(unit.skillCooldown)}`).join('|');
     const recruitReady = frontierMode && !spectatorMode && frontier.availableRecruits(battle, 'ally', false) > 0;
+    const allyArmy = frontierMode ? battle.frontier.armies.ally : null;
+    const allyRallying = frontierMode ? battle.units.filter(u => u.side === 'ally' && u.hp > 0 && u.squadRole === 'RALLYING').length : 0;
+    const frontierMeta = frontierMode ? `${battle.frontier.passBattleStarted}|${allyArmy.topTarget}|${allyArmy.criticalThreat?.node ?? ''}|${allyArmy.recruitTemplate?.key ?? ''}|${allyRallying}` : '';
     const medicineState = `${Boolean(medicine)}|${canBandage}|${bandaging}|${resting}|${readyForMedicine}|${fighter?.hp === fighter?.maxHp}`;
-    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${roster}|${recruitReady}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter?.skillCooldown)}|${cooldownText(fighter?.dashCooldown)}|${cooldownText(fighter?.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}`;
+    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${roster}|${recruitReady}|${frontierMeta}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter?.skillCooldown)}|${cooldownText(fighter?.dashCooldown)}|${cooldownText(fighter?.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}`;
     if (snapshot === lastHUD) return;
     lastHUD = snapshot;
     const playing = battle.phase === 'fighting';
@@ -2686,26 +2689,43 @@
     }
     if (frontierMode) {
       for (const [i, { side }] of battle.arena.camps.entries()) {
+        const army = battle.frontier.armies[side];
+        const personaLabel = army.persona ? `（${army.persona.label}）` : '';
         byId(`frontier-${side}`).textContent = armyCounts[i];
-        byId(`frontier-${side}`).title = `士兵 ${armyCounts[i]} / ${frontier.ARMY_CAP}，将领另计`;
+        byId(`frontier-${side}`).title = `士兵 ${armyCounts[i]} / ${frontier.ARMY_CAP}${personaLabel}，将领另计`;
         const grain = byId(`frontier-${side}-grain`);
         grain.textContent = gateHealth[i] ? `粮 ${supplies[i]}` : '寨破';
-        grain.title = gateHealth[i] ? `每秒产粮 ${battle.frontier.armies[side].income.toFixed(1)}，库存上限 ${frontier.GRAIN_CAP}` : '寨破';
+        grain.title = gateHealth[i] ? `每秒产粮 ${army.income.toFixed(1)}，库存上限 ${frontier.GRAIN_CAP}` : '寨破';
       }
       if (spectatorMode) return;
       frontierRecruit.disabled = !playing || showOverview || !recruitReady;
+      const tplLabel = allyArmy.recruitTemplate?.label ?? '均衡推进组';
+      frontierRecruit.title = `每兵 4 军粮 · 下一批：${tplLabel}`;
       objective.hidden = !playing;
-      const target = battle.frontier.armies.ally.attackCamp;
-      const secondary = battle.frontier.armies.ally.secondaryAttackCamp;
       const [home] = battle.arena.camps;
-      const { points, armies } = battle.frontier;
+      const { points, armies, passBattleStarted } = battle.frontier;
       const nextHome = [points[home.supplyPost], points[home.forwardPost]].find(post => post.owner !== 'ally');
       let orders = nextHome ? `夺取${nextHome.name} · 争夺雁回关` : '争夺雁回关';
-      if (target && battle.units[armies[target.side].gate].hp > 0) {
-        const nextEnemy = [points[target.forwardPost], points[target.supplyPost]].find(post => post.owner !== 'ally');
-        orders = secondary && secondary !== target && battle.units[armies[secondary.side].gate].hp > 0
-          ? `主攻${target.post} · 次攻${secondary.post}`
-          : `主攻${target.post} · ${nextEnemy ? '夺取' + nextEnemy.name : '攻破寨门'}`;
+      if (allyArmy.criticalThreat) {
+        orders = `急援${allyArmy.criticalThreat.name}`;
+      } else if (passBattleStarted && allyArmy.topTarget !== null) {
+        const top = allyArmy.topTarget;
+        if (top < points.length) {
+          const post = points[top];
+          const verb = post.contested ? '破局' : post.owner === 'ally' ? '固守' : '夺取';
+          orders = `${verb}${post.name}`;
+        } else {
+          const targetCamp = battle.arena.camps[top - points.length];
+          if (targetCamp && targetCamp.side !== 'ally' && battle.units[armies[targetCamp.side].gate].hp > 0) {
+            orders = `突袭${targetCamp.post}`;
+          }
+        }
+      }
+      if (allyRallying > 0 && !allyArmy.criticalThreat) {
+        const cfg = frontier.DISPATCH_CONFIG;
+        const minSize = (battle.time < cfg.earlyPhaseDuration || allyArmy.waves < cfg.earlyPhaseWaves)
+          ? cfg.earlyRallyMinSize : cfg.standardRallyMinSize;
+        orders += ` · 集结 ${allyRallying}/${minSize}`;
       }
       const text = gateHealth[0] <= 0 ? '青玉军主寨已破 · 观战中'
         : observing ? '等待援军' : orders;
