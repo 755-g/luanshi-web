@@ -206,11 +206,19 @@
   }
 
   function frontierSoldier(index, camp, slot, isPlayer = false, order, bow = FRONTIER_ARCHER_SLOTS.has(slot)) {
-    const { x, y, facing, squad, member, post, assault, formationSlot } = frontier.deployment(camp, slot, isPlayer, order);
-    const profile = isPlayer ? commander : bow ? frontierArcher : frontierInfantry[slot % 2];
+    const deploy = frontier.deployment(camp, slot, isPlayer, order);
+    const { x, y, facing, squad, member, post, assault, formationSlot,
+      targetNode, squadRole, squadTactic, squadId, rallyNode } = deploy;
+    const weapon = order?.weapon;
+    const profile = isPlayer ? commander
+      : weapon === 'bow' || (!weapon && bow) ? frontierArcher
+      : weapon === 'spear' ? frontierInfantry[0]
+      : weapon === 'shield' ? frontierInfantry[1]
+      : frontierInfantry[slot % 2];
     const unit = makeUnit(index, profile, camp.side, x, y);
     Object.assign(unit, { facing, dx: facing, squad, member, post, camp, attackingCamp: assault,
-      marchToPass: assault || (bow && post === 0),
+      targetNode, squadRole, squadTactic, squadId, rallyNode,
+      marchToPass: assault || (profile.weapon === 'bow' && post === 0),
       skillCooldown: isPlayer ? 0 : 2.7 + formationSlot * .36 });
     unit.field = ARENAS.frontier.field;
     return unit;
@@ -243,20 +251,34 @@
     if (!amount) return false;
     const camp = ARENAS.frontier.camps.find(army => army.side === side);
     const recruits = frontier.reinforcementPlan(state, camp, amount);
-    const standing = state.units.filter(unit => unit.side === side && unit.hp > 0 && !unit.structure && unit.profile.role !== 'commander');
-    let bows = standing.filter(unit => unit.profile.weapon === 'bow').length;
     for (const [index, order] of recruits.entries()) {
-      const desired = Math.round((standing.length + index + 1) * FRONTIER_ARCHER_SLOTS.size / frontier.ARMY_SIZE);
-      const bow = bows < desired;
-      if (bow) bows++;
+      const bow = order.weapon === 'bow';
       const unit = frontierSoldier(state.units.length, camp, order.slot, false, order, bow);
       unit.homeRelief = order.homeRelief;
+      unit.rallyJoinedAt = order.squadRole === 'RALLYING' ? state.time : null;
       unit.marchToPass = unit.marchToPass && !state.frontier.passBattleStarted && !order.homeRelief;
       if (order.rally) {
-        Object.assign(unit, { x: order.rally.x - camp.facing * (24 + index * 51), y: order.rally.y });
+        const frontDir = Math.sign(state.frontier.points[0].x - order.rally.x) || camp.facing;
+        const rankOffset = unit.profile.weapon === 'shield' ? 56 : unit.profile.weapon === 'bow' ? -64 : 10;
+        Object.assign(unit, {
+          x: order.rally.x + frontDir * rankOffset - camp.facing * (index * 16),
+          y: order.rally.y + ((index % 3) - 1) * 52,
+        });
       }
       unit.frontierGates = state.frontier.gates;
       state.units.push(unit);
+    }
+    if (state.frontier.passBattleStarted) {
+      const alive = state.units.filter(u => u.hp > 0 && !u.structure);
+      const army = state.frontier.armies[side];
+      const rallyingCount = alive.filter(u => u.side === side && u.squadRole === 'RALLYING').length;
+      const minSize = (state.time < frontier.DISPATCH_CONFIG.earlyPhaseDuration ||
+        army.waves < frontier.DISPATCH_CONFIG.earlyPhaseWaves)
+        ? frontier.DISPATCH_CONFIG.earlyRallyMinSize : frontier.DISPATCH_CONFIG.standardRallyMinSize;
+      if (rallyingCount >= minSize || frontier.soldierCount(state, side) >= frontier.DISPATCH_CONFIG.popCapRelease) {
+        frontier.onDecisionTick(state, camp, alive);
+        army.decisionAt = state.time + frontier.DISPATCH_CONFIG.decisionInterval;
+      }
     }
     return true;
   }
@@ -264,7 +286,7 @@
   function create(options = {}) {
     const mode = ['dummy', 'duel', 'commander', 'frontier'].includes(options.mode) ? options.mode : 'battle';
     const arena = mode === 'frontier' ? ARENAS.frontier : options.arena === 'ford' ? ARENAS.ford : ARENAS.plain;
-    const war = mode === 'frontier' ? frontier.create(options.random) : null;
+    const war = mode === 'frontier' ? frontier.create(options.random, options) : null;
     const spectator = Boolean(war && options.spectator);
     let units;
     if (mode === 'frontier') {
@@ -459,7 +481,7 @@
     return true;
   }
 
-  function nearest(state, source, positions = state.units) {
+  function nearest(state, source, positions = state.units, candidates = state.units) {
     let target = null;
     let best = Infinity;
     let bestPriority = -1;
@@ -467,19 +489,22 @@
     const ranged = Boolean(state.frontier && source.profile.weapon === 'bow');
     const noticeRange = ranged ? Math.max(source.profile.reach, source.profile.skill.range * .84) : 240;
     const troopNoticeRange = frontierInfantry.includes(source.profile) ? FRONTIER_INFANTRY_NOTICE_RANGE : noticeRange;
-    const siegeSide = state.frontier && source.attackingCamp && !source.marchToPass
-      ? frontier.attackTarget(state, source.side, source.squad)?.side : null;
-    const preferredGateSide = source.profile.weapon === 'spear' ? siegeSide : null;
-    for (const unit of state.units) {
+    const siegeSide = state.frontier ? frontier.unitTargetCampSide(state, source) : null;
+    const preferredGateSide = siegeSide;
+    const diveBackline = Boolean(state.frontier && source.profile.weapon === 'spear' && source.squadTactic === 'DIVE_BACKLINE');
+    const diveRange = source.skillCooldown <= 0 ? 290 : 190;
+    for (const unit of candidates) {
       if (unit.side === source.side || unit.hp <= 0 || (ranged && unit.structure)) continue;
       const position = positions[unit.index];
-      // Troops interrupt any march or siege. The assigned gate only outranks other structures.
-      const priority = !unit.structure ? 2 : unit.side === preferredGateSide ? 1 : 0;
-      if (priority < bestPriority) continue;
       const range = distance(position, start);
-      if (priority === bestPriority && range >= best) continue;
       const rangeLimit = !unit.structure ? troopNoticeRange : siegeSide && unit.side !== siegeSide ? 105 : noticeRange;
       if (state.frontier && (range > rangeLimit || !frontier.canFight(start, position, source, unit))) continue;
+      // Spear dive prioritizes reachable enemy archers when breaking entanglements or archer screens.
+      const priority = diveBackline && !unit.structure && unit.profile.weapon === 'bow' && range <= diveRange ? 3
+        : !unit.structure ? 2
+        : unit.side === preferredGateSide ? 1 : 0;
+      if (priority < bestPriority) continue;
+      if (priority === bestPriority && range >= best) continue;
       target = unit;
       best = range;
       bestPriority = priority;
@@ -1295,7 +1320,7 @@
     face(unit, direction.x, direction.y);
   }
 
-  function decide(state, unit, input, dt, positions) {
+  function decide(state, unit, input, dt, positions, activeUnits = state.units) {
     if (unit.captureSalute && (unit.action || unit.reaction || unit.stagger > 0 || unit.guard > 0 || unit.dash > 0 ||
         state.time >= unit.captureSalute.until || unit === player(state))) unit.captureSalute = null;
     if (unit.profile === cavalry || unit.dummy || unit.structure || unit.hp <= 0 || unit.action || unit.stagger > 0) return;
@@ -1328,7 +1353,7 @@
       return;
     }
     if (unit.jump) return;
-    const target = nearest(state, unit, positions);
+    const target = nearest(state, unit, positions, activeUnits);
     if (unit.combo && (unit.profile.role === 'warrior' || unit.profile.role === 'tank')) {
       const x = target ? positions[target.index].x - unit.x : 0;
       if (startAction(state, unit, 'attack', { x })) return;
@@ -1354,6 +1379,28 @@
     const range = Math.hypot(x, y);
     const direction = { x: x / (range || 1), y: y / (range || 1) };
     if (unit.aiPause > 0) {
+      if (state.frontier && unit.profile.weapon === 'bow' && !target.structure && target.profile.weapon !== 'bow' && range < 165) {
+        // Keep frontier archers screened behind nearby shields when melee enemies close in.
+        let bestShield = null;
+        let bestD2 = 340 ** 2;
+        for (const ally of activeUnits) {
+          if (ally.side !== unit.side || ally.structure || ally.profile.weapon !== 'shield') continue;
+          const d2 = (ally.x - unit.x) ** 2 + (ally.y - unit.y) ** 2;
+          if (d2 < bestD2) {
+            bestD2 = d2;
+            bestShield = ally;
+          }
+        }
+        if (bestShield) {
+          const sx = bestShield.x - direction.x * 78 - unit.x;
+          const sy = bestShield.y - direction.y * 52 - unit.y;
+          if (Math.hypot(sx, sy) > 10) {
+            walk(unit, sx, sy, unit.profile.speed * .65, dt);
+            face(unit, direction.x, direction.y);
+            return;
+          }
+        }
+      }
       circleTarget(unit, direction, range, dt);
       return;
     }
@@ -1399,7 +1446,9 @@
         const b = units[second];
         if (b.hp <= 0 || b.structure) continue;
         const x = b.x - a.x;
+        if (x >= BODY_GAP || x <= -BODY_GAP) continue;
         const y = b.y - a.y;
+        if (y >= BODY_GAP || y <= -BODY_GAP) continue;
         const range = Math.hypot(x, y);
         if (range >= BODY_GAP) continue;
         const push = (BODY_GAP - range) * (a.dummy || b.dummy ? 1 : .5);
@@ -1472,8 +1521,10 @@
       }
     }
     const positions = state.units.map(({ x, y }) => ({ x, y }));
-    for (const unit of state.units) decide(state, unit, input, dt, positions);
-    separate(state.units);
+    const activeUnits = state.units.filter(unit => unit.hp > 0);
+    const activeActors = activeUnits.filter(unit => !unit.structure);
+    for (const unit of activeActors) decide(state, unit, input, dt, positions, activeUnits);
+    separate(activeActors);
     if (state.frontier) stepMedicine(state, player(state), dt, input.auto);
   }
 

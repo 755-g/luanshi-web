@@ -28,12 +28,54 @@
   const [SUPPLY, CENTER_LINE, FORWARD, MAIN_ATTACK, SECOND_ATTACK, GATE_GUARD] = [0, 1, 2, 3, 4, 5];
   const MARCH_SPEED_ESTIMATE = 180; // Map units per second for a mixed infantry wave.
   const isAssaultSquad = squad => squad === MAIN_ATTACK || squad === SECOND_ATTACK;
-  const openingSquads = [GATE_GUARD, SUPPLY, GATE_GUARD, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK,
-    CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, SECOND_ATTACK,
-    FORWARD, MAIN_ATTACK, SECOND_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK];
+  const openingSquads = [
+    GATE_GUARD, SUPPLY, FORWARD, GATE_GUARD,
+    CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE,
+    MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, SECOND_ATTACK, SECOND_ATTACK,
+  ];
   const openingOrders = openingSquads.map((squad, index) => ({
-    squad, member: openingSquads.slice(0, index).filter(other => isAssaultSquad(squad) ? isAssaultSquad(other) : other === squad).length,
+    squad,
+    member: openingSquads.slice(0, index).filter(other => isAssaultSquad(squad) ? isAssaultSquad(other) : other === squad).length,
   }));
+
+  const DISPATCH_CONFIG = Object.freeze({
+    decisionInterval: 2.0,
+    earlyRallyMinSize: 6,
+    standardRallyMinSize: 9,
+    earlyPhaseDuration: 120,
+    earlyPhaseWaves: 3,
+    rallyIdleWait: 8.0,
+    rallyMaxWait: 15.0,
+    popCapRelease: ARMY_CAP - 3,
+    alpha: 1.0,
+    beta: 0.35,
+    gamma: 0.08,
+    lambdaDef: 0.09,
+    lambdaExec: 0.082,
+    lambdaEnt: 0.45,
+    deltaGuard: 0.28,
+    overkillRatio: 1.25,
+    minEngageRatio: 0.70,
+    crossBridgePenalty: 48.0,
+    powerScale: 10.0,
+    enemySenseRadius: 780,
+    entangleSquadPower: 7.5,
+    commitLockSec: 4.5,
+  });
+
+  const PERSONAS = Object.freeze({
+    overlord: Object.freeze({ key: 'overlord', label: '霸主型', w1: 1.20, w2: 1.40, w3: 1.18, w4: 0.90, minEngageRatio: 0.70 }),
+    warlord: Object.freeze({ key: 'warlord', label: '枭雄型', w1: 1.00, w2: 1.40, w3: 1.375, w4: 0.90, minEngageRatio: 0.65 }),
+    strategist: Object.freeze({ key: 'strategist', label: '谋士型', w1: 1.00, w2: 1.61, w3: 1.15, w4: 1.125, minEngageRatio: 0.72 }),
+  });
+  const PERSONA_KEYS = Object.freeze(Object.keys(PERSONAS));
+
+  const RECRUIT_TEMPLATES = Object.freeze({
+    bastion: Object.freeze({ key: 'bastion', label: '磐石守关组', roles: Object.freeze(['shield', 'shield', 'bow']) }),
+    breaker: Object.freeze({ key: 'breaker', label: '破阵斩首组', roles: Object.freeze(['shield', 'spear', 'spear']) }),
+    balanced: Object.freeze({ key: 'balanced', label: '均衡推进组', roles: Object.freeze(['shield', 'spear', 'bow']) }),
+  });
+
   const TIME_LIMIT = 15 * 60;
   const SOUTHWEST_BANK_NORTH = 1820;
   const SOUTHWEST_BANK_SOUTH = 2440;
@@ -559,8 +601,26 @@
     const post = [camp.supplyPost, 0, camp.forwardPost, camp.forwardPost, camp.forwardPost, -1][squad];
     const spacing = camp.gate ? .37 : .48;
     const setback = (isCommander ? 215 : back) + (camp.gate ? 88 : 45);
-    return { x: camp.x - camp.facing * setback, y: camp.y - camp.facing * across * spacing,
-      squad, member, post, assault, formationSlot, facing: camp.facing };
+    const homeNode = posts.length + camps.indexOf(camp);
+    const forkNode = camp.facing === 1 ? westNode : eastNode;
+    const targetNode = order.targetNode ?? (squad === GATE_GUARD ? homeNode : assault ? forkNode : squad === CENTER_LINE ? 0 : undefined);
+    const squadRole = order.squadRole ?? (
+      squad === GATE_GUARD ? 'GATE_GUARD'
+        : squad === SUPPLY ? 'SUPPLY_GARRISON'
+        : squad === FORWARD ? 'FORWARD_GARRISON'
+        : assault ? 'RESERVE_FORK'
+        : 'FIELD_SQUAD'
+    );
+    const squadTactic = order.squadTactic ?? (
+      squadRole === 'GATE_GUARD' || squadRole === 'SUPPLY_GARRISON' || squadRole === 'FORWARD_GARRISON'
+        ? 'HOLD_CHOKEPOINT' : 'FORMATION_PUSH'
+    );
+    return {
+      x: camp.x - camp.facing * setback, y: camp.y - camp.facing * across * spacing,
+      squad, member, post, assault, formationSlot, facing: camp.facing,
+      targetNode, squadRole, squadTactic, squadId: order.squadId ?? null,
+      rallyNode: order.rallyNode ?? null,
+    };
   }
 
   function gateOpen(state, gate) {
@@ -570,43 +630,106 @@
       Math.abs(unit.x - gate.x) < 116 && Math.abs(unit.y - gate.y) < entrance.halfSpan - 19);
   }
 
-  function create(random = Math.random) {
+  function create(random = Math.random, options = {}) {
+    const pickPersona = side => {
+      const forced = options.personas?.[side];
+      if (forced && PERSONAS[forced]) return PERSONAS[forced];
+      return PERSONAS[PERSONA_KEYS[Math.floor(random() * PERSONA_KEYS.length)]];
+    };
+    const seedBase = Math.floor(random() * 0xffffffff) >>> 0;
     return {
       horse: { x: camp.x + 245, y: camp.y - 24, facing: camp.facing, rider: null },
       points: posts.map(post => ({ ...post, owner: null, claimant: null, held: 0, contested: false,
         awaitingSupply: false, medicineRestockAt: 0 })),
       passArrivals: new Set(),
       passBattleStarted: false,
-      armies: Object.fromEntries(camps.map(({ side }, index) => {
-        const attackOrder = camps.filter(rival => rival.side !== side);
-        for (let i = attackOrder.length - 1; i > 0; i--) {
-          const next = Math.floor(random() * (i + 1));
-          [attackOrder[i], attackOrder[next]] = [attackOrder[next], attackOrder[i]];
-        }
-        return [side, { gate: null, grain: 12, recruitAt: 8 + index * .3, waves: 0,
-          lastRecruitTime: -Infinity, income: .8, gateThreat: 0, attackOrder, attackCamp: null, secondaryAttackCamp: null }];
+      nextSquadId: 10,
+      rngState: seedBase || 13579,
+      armies: Object.fromEntries(camps.map(({ side }) => {
+        const persona = pickPersona(side);
+        return [side, {
+          gate: null,
+          grain: 12,
+          recruitAt: 8 + random() * .4,
+          waves: 0,
+          lastRecruitTime: -Infinity,
+          income: .8,
+          gateThreat: 0,
+          persona,
+          weights: { w1: persona.w1, w2: persona.w2, w3: persona.w3, w4: persona.w4 },
+          minEngageRatio: persona.minEngageRatio,
+          recruitTemplate: RECRUIT_TEMPLATES.balanced,
+          decisionAt: random() * .4,
+          attackCamp: null,
+          secondaryAttackCamp: null,
+          topTarget: null,
+          topScore: 0,
+          criticalThreat: null,
+          scoredTargets: [],
+        }];
       })),
     };
   }
 
+  function nextFrontierRandom(war) {
+    war.rngState = (Math.imul(war.rngState || 13579, 1664525) + 1013904223) >>> 0;
+    return war.rngState / 4294967296;
+  }
+
   const secure = (post, side) => post.owner === side && !post.contested && !post.claimant;
+  const campIndexOf = camp => camps.indexOf(camp);
+  const homeNodeOf = camp => posts.length + campIndexOf(camp);
+  const neighborCampOf = camp => camps.find(other => other !== camp && other.facing === camp.facing);
+  const isCampAlive = (state, camp) => Boolean(camp && state.units[state.frontier.armies[camp.side].gate]?.hp > 0);
+
+  function unitBasePower(unit) {
+    if (!unit || unit.hp <= 0 || unit.structure) return 0;
+    const roleFactor = unit.profile.role === 'commander' ? 2.4
+      : unit.profile.weapon === 'shield' ? 1.05
+      : unit.profile.weapon === 'bow' ? 0.95 : 1.0;
+    return roleFactor * (0.3 + 0.7 * (unit.hp / unit.maxHp));
+  }
+
+  function unitTargetCampSide(state, unit) {
+    if (!unit || unit.marchToPass) return null;
+    if (unit.targetNode >= posts.length && unit.targetNode < posts.length + camps.length) {
+      const targetCamp = camps[unit.targetNode - posts.length];
+      return targetCamp && targetCamp.side !== unit.side ? targetCamp.side : null;
+    }
+    if (unit.attackingCamp) return attackTarget(state, unit.side, unit.squad)?.side ?? null;
+    return null;
+  }
 
   function yardWaypoint(unit, goal, index) {
     const { camp, member } = unit;
-    const contesting = unit.attackingCamp || (index === 0 && member >= GARRISON_LIMIT);
+    const contesting = unit.attackingCamp || unit.squadRole === 'FIELD_SQUAD' || (index === 0 && member >= GARRISON_LIMIT);
     const columns = contesting ? 4 : 3;
     const slot = member % (contesting ? 12 : GARRISON_LIMIT);
     const rank = Math.floor(slot / columns);
-    // Garrison slots alternate sides of the road through the capture yard.
-    const depth = contesting ? rank - 1 : (slot % 2) * 2 - 1;
-    const x = goal.x + (slot % columns - (columns - 1) / 2) * 71 * camp.facing;
-    const y = goal.y + depth * 78;
+    let depth = contesting ? rank - 1 : (slot % 2) * 2 - 1;
+    let xOffset = (slot % columns - (columns - 1) / 2) * 71 * camp.facing;
+    if (contesting && unit.squadTactic === 'HOLD_CHOKEPOINT') {
+      const frontDir = Math.sign(CENTER.x - goal.x) || camp.facing;
+      if (unit.profile.weapon === 'shield') xOffset = frontDir * 68 + ((slot % 2) - 0.5) * 32;
+      else if (unit.profile.weapon === 'bow') xOffset = -frontDir * 72 - (slot % 2) * 34;
+    } else if (contesting && unit.profile.weapon === 'bow') {
+      const approachDir = Math.sign(goal.x - unit.x) || camp.facing;
+      xOffset -= approachDir * 56;
+    }
+    const maxXOffset = Math.max(24, goal.halfWidth - 36);
+    const maxYOffset = Math.max(24, goal.halfDepth - 28);
+    const clampedX = Math.max(-maxXOffset, Math.min(maxXOffset, xOffset));
+    const clampedY = !secure(goal, unit.side)
+      ? Math.max(-maxYOffset, Math.min(maxYOffset, depth * 78))
+      : depth * 78;
+    const x = goal.x + clampedX;
+    const y = goal.y + clampedY;
     return waypoint(unit, { x, y }, index);
   }
 
   function marchStops(unit, destination, assemble) {
     const stops = roadPath(unit, destination).slice(0, -1);
-    const crossing = destination >= posts.length ? stops.indexOf(0) : -1;
+    const crossing = destination > 0 ? stops.indexOf(0) : -1;
     if (crossing >= 0) {
       const eastbound = stops[crossing + 1] === eastNode;
       const entryFork = eastbound ? westNode : eastNode;
@@ -643,7 +766,8 @@
       const index = stops[unit.march.next];
       const post = points[index];
       if (post) {
-        if (targetCamp && (index === targetCamp.forwardPost || index === targetCamp.supplyPost) && !secure(post, unit.side)) {
+        if (targetCamp && targetCamp.side !== unit.side &&
+            (index === targetCamp.forwardPost || index === targetCamp.supplyPost) && !secure(post, unit.side)) {
           return yardWaypoint(unit, post, index);
         }
         if (!inPost(post, unit) || Math.abs(unit.y - post.y) > 29) {
@@ -659,31 +783,9 @@
     return targetCamp ? waypoint(unit, nodes[destination], destination) : yardWaypoint(unit, points[destination], destination);
   }
 
-  function updateAttackTargets(state, army) {
-    const { armies } = state.frontier;
-    const targets = army.attackOrder.filter(target => state.units[armies[target.side].gate].hp > 0);
-    if (!targets.includes(army.attackCamp)) {
-      army.attackCamp = targets.find(target => target !== army.secondaryAttackCamp) ?? targets[0] ?? null;
-    }
-    if (!targets.includes(army.secondaryAttackCamp) || army.secondaryAttackCamp === army.attackCamp) {
-      army.secondaryAttackCamp = targets.find(target => target !== army.attackCamp) ?? army.attackCamp;
-    }
-  }
-
   function attackTarget(state, side, squad) {
     const army = state.frontier.armies[side];
     return squad === SECOND_ATTACK ? army.secondaryAttackCamp : army.attackCamp;
-  }
-
-  function attackObjective(state, unit) {
-    const { points, armies } = state.frontier;
-    const army = armies[unit.side];
-    let target = attackTarget(state, unit.side, unit.squad);
-    if (!target || state.units[armies[target.side].gate].hp <= 0) {
-      updateAttackTargets(state, army);
-      target = attackTarget(state, unit.side, unit.squad);
-    }
-    return target ? march(unit, posts.length + camps.indexOf(target), points) : yardWaypoint(unit, points[unit.post], unit.post);
   }
 
   function atPassApproach({ x, y }) {
@@ -734,37 +836,112 @@
     return detour ?? unit;
   }
 
+  function rallyWaypoint(unit, points) {
+    const node = unit.rallyNode ?? homeNodeOf(unit.camp);
+    const { camp } = unit;
+    if (node >= posts.length) {
+      const stage = {
+        x: camp.x + camp.facing * (235 + (unit.member % 3) * 44),
+        y: camp.y + ((unit.member % 3) - 1) * 56,
+      };
+      return waypoint(unit, stage, node);
+    }
+    const post = points[node];
+    if (!inPost(post, unit, 95)) return march(unit, node, points);
+    // Keep shields forward and archers behind shields inside the safe rally buffer.
+    const frontDir = Math.sign(CENTER.x - post.x) || camp.facing;
+    const rankOffset = unit.profile.weapon === 'shield' ? 68 : unit.profile.weapon === 'bow' ? -72 : 12;
+    const laneOffset = ((unit.member % 3) - 1) * 64;
+    const stage = { x: post.x + frontDir * rankOffset, y: post.y + laneOffset };
+    return waypoint(unit, stage, node);
+  }
+
+  function formationEscortWaypoint(state, unit, destNode) {
+    if (unit.profile.weapon !== 'bow' || !unit.squadId) return null;
+    const goalPos = roadNodes[destNode];
+    const myDist = distance(unit, goalPos);
+    let escort = null;
+    let escortDist = Infinity;
+    for (const ally of state.units) {
+      if (ally === unit || ally.hp <= 0 || ally.structure || ally.side !== unit.side) continue;
+      if (ally.squadId !== unit.squadId || ally.targetNode !== destNode) continue;
+      if (ally.profile.weapon !== 'shield' && ally.profile.weapon !== 'spear') continue;
+      if (distanceSquared(unit, ally) > 420 ** 2) continue;
+      const d = distance(ally, goalPos);
+      if (d > myDist + 36 && d < escortDist) {
+        escort = ally;
+        escortDist = d;
+      }
+    }
+    if (!escort) return null;
+    const backDirX = unit.x - goalPos.x;
+    const backDirY = unit.y - goalPos.y;
+    const len = Math.hypot(backDirX, backDirY) || 1;
+    return {
+      x: escort.x + (backDirX / len) * 90,
+      y: escort.y + (backDirY / len) * 90 + ((unit.member % 3) - 1) * 28,
+    };
+  }
+
   function objective(state, unit) {
     const { points, passBattleStarted } = state.frontier;
+    if (unit.squadRole === 'GATE_GUARD' || unit.squad === GATE_GUARD) return gateGuardWaypoint(unit);
+
     if (unit.homeRelief) {
-      if (state.frontier.armies[unit.side].gateThreat > 0) {
-        return waypoint(unit, { x: unit.camp.x + unit.camp.facing * 145,
-          y: unit.camp.y + (unit.member % 3 - 1) * 38 }, posts.length + camps.indexOf(unit.camp));
+      const target = unit.targetNode ?? homeNodeOf(unit.camp);
+      const threatActive = state.frontier.armies[unit.side].gateThreat > 0 ||
+        (target < posts.length && !secure(points[target], unit.side));
+      if (threatActive) {
+        if (target >= posts.length) {
+          if (distanceSquared(unit, unit.camp) > 550 ** 2) return march(unit, target, points);
+          return waypoint(unit, {
+            x: unit.camp.x + unit.camp.facing * 155,
+            y: unit.camp.y + (unit.member % 3 - 1) * 44,
+          }, target);
+        }
+        return march(unit, target, points);
       }
       unit.homeRelief = false;
+      unit.squadRole = 'FIELD_SQUAD';
+      unit.targetNode = 0;
+      unit.post = 0;
     }
-    // With no enemy in range, opening archers follow their route into the pass.
+
+    if (unit.squadRole === 'RALLYING') return rallyWaypoint(unit, points);
+
+    // Phase 1 opening march & fork assembly before dynamic takeover.
     if (unit.profile.weapon === 'bow' && unit.marchToPass) {
       if (!passBattleStarted || !atPassApproach(unit)) return march(unit, 0, points, unit.attackingCamp && !passBattleStarted);
       unit.marchToPass = false;
     }
-    if (unit.attackingCamp) {
+    if (unit.squadRole === 'RESERVE_FORK') {
       const fork = unit.camp.facing === 1 ? west : east;
       const pastFork = (unit.x - fork.x) * unit.camp.facing >= ASSEMBLY_START;
       if (!passBattleStarted || (unit.marchToPass && !pastFork)) return march(unit, 0, points, true);
       unit.marchToPass = false;
-      return attackObjective(state, unit);
-    }
-    if (unit.squad === GATE_GUARD) return gateGuardWaypoint(unit);
-    const post = points[unit.post];
-    if (unit.post === 0 && unit.member >= GARRISON_LIMIT) {
-      if (secure(post, unit.side) && unit.march?.destination === 0 && unit.march.next === unit.march.stops.length) {
-        const x = post.x - unit.camp.facing * (250 + Math.floor((unit.member - 3) / 3) * 62);
-        const y = post.y + ((unit.member - 3) % 3 - 1) * 68;
-        return waypoint(unit, { x, y }, 0);
+      const fallbackCamp = state.frontier.armies[unit.side].attackCamp;
+      if (unit.attackingCamp && fallbackCamp && (unit.targetNode === westNode || unit.targetNode === eastNode)) {
+        return march(unit, posts.length + camps.indexOf(fallbackCamp), points);
       }
-    } else if (inPost(post, unit)) unit.guardPost = unit.post;
-    return march(unit, unit.post, points);
+    }
+
+    const dest = unit.targetNode ?? unit.post;
+    if (dest < posts.length) {
+      const post = points[dest];
+      if (dest === 0 && unit.member >= GARRISON_LIMIT && unit.squadRole !== 'FIELD_SQUAD') {
+        if (secure(post, unit.side) && unit.march?.destination === 0 && unit.march.next === unit.march.stops.length) {
+          const x = post.x - unit.camp.facing * (250 + Math.floor((unit.member - 3) / 3) * 62);
+          const y = post.y + ((unit.member - 3) % 3 - 1) * 68;
+          return waypoint(unit, { x, y }, 0);
+        }
+      } else if (inPost(post, unit)) {
+        unit.guardPost = dest;
+      }
+    }
+
+    const escortGoal = formationEscortWaypoint(state, unit, dest);
+    if (escortGoal) return waypoint(unit, escortGoal, dest);
+    return march(unit, dest, points);
   }
 
   const roadLengths = roadPaths.map(row => row.map(path => path.reduce((length, node, i) =>
@@ -793,130 +970,782 @@
     return remaining;
   }
 
-  function bestAllocation(tasks, amount) {
-    const gains = tasks.map(({ force, required, value, eta, capacity }) => {
-      const completion = x => 1 / (1 + Math.exp((required - force - x) / 2));
-      const discount = value * Math.exp(-eta / 30);
-      return Array.from({ length: Math.min(amount, capacity) + 1 }, (_, x) => discount * (completion(x) - completion(0)));
-    });
-    const counts = tasks.map(() => 0);
-    let best;
-    let highest = -Infinity;
-    function search(index, left, score) {
-      if (index === tasks.length) {
-        if (left === 0 && score > highest) {
-          best = counts.slice();
-          highest = score;
+  function getConnectedOwnedSpawns(state, camp, alive) {
+    const { points } = state.frontier;
+    const homeNode = homeNodeOf(camp);
+    const spawns = [homeNode];
+    const visited = new Set([homeNode]);
+    const queue = [homeNode];
+    for (const current of queue) {
+      for (const next of roadNeighbors[current]) {
+        if (visited.has(next)) continue;
+        visited.add(next);
+        if (next < posts.length) {
+          if (secure(points[next], camp.side)) {
+            spawns.push(next);
+            queue.push(next);
+          }
+        } else if (next >= roadNodes.length - 6) {
+          // Road bends and forks do not block friendly spawn connectivity.
+          queue.push(next);
         }
-        return;
-      }
-      for (let x = 0; x <= left && x < gains[index].length; x++) {
-        counts[index] = x;
-        search(index + 1, left - x, score + gains[index][x]);
       }
     }
-    search(0, amount, 0);
+    // Never treat an isolated forward post as spawn if enemies are contesting its radius.
+    return spawns.filter(node => {
+      if (node === homeNode) return true;
+      const p = roadNodes[node];
+      return alive.every(u => u.side === camp.side || distanceSquared(u, p) > 360 ** 2);
+    });
+  }
+
+  function getSafeRallyNode(state, camp, alive = state.units.filter(u => u.hp > 0 && !u.structure), ownSpawns = null, targetNode = null) {
+    const { points } = state.frontier;
+    const homeNode = homeNodeOf(camp);
+    if (alive.some(u => u.side !== camp.side && distanceSquared(u, camp) < 520 ** 2)) {
+      return homeNode;
+    }
+    const spawns = ownSpawns ?? getConnectedOwnedSpawns(state, camp, alive);
+    const forwardSpawns = spawns.filter(n => n !== homeNode);
+    if (targetNode !== null && targetNode !== undefined && forwardSpawns.length > 0) {
+      let best = forwardSpawns[0];
+      let bestDist = Infinity;
+      for (const s of forwardSpawns) {
+        const d = roadLengths[s][targetNode];
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
+      }
+      return best;
+    }
+    let best = homeNode;
+    for (const idx of [camp.supplyPost, camp.forwardPost, 0]) {
+      const post = points[idx];
+      if (!secure(post, camp.side)) break;
+      const hasThreat = alive.some(u => u.side !== camp.side && distanceSquared(u, post) <= 360 ** 2);
+      if (hasThreat) break;
+      best = idx;
+    }
     return best;
   }
 
-  function reinforcementPlan(state, camp, amount) {
-    const { points, armies, passBattleStarted } = state.frontier;
-    const army = armies[camp.side];
-    const home = posts.length + camps.indexOf(camp);
-    const alive = state.units.filter(unit => unit.hp > 0 && !unit.structure);
-    const targets = [army.attackCamp, army.secondaryAttackCamp];
-    const merged = passBattleStarted && targets[0] && targets[0] === targets[1];
-    const destinations = [camp.supplyPost, 0, camp.forwardPost, 0, 0, home];
-    const values = [9, 55, 7, 55, 28, 6];
-    const required = [1, 4, 1, 4, 2, 2];
-    const occupied = values.map(() => new Set());
-    occupied[SECOND_ATTACK] = occupied[MAIN_ATTACK];
-    const rallies = values.map(() => null);
-    for (const squad of [MAIN_ATTACK, SECOND_ATTACK]) {
-      const target = targets[squad - MAIN_ATTACK];
-      if (!passBattleStarted || !target) {
-        destinations[squad] = camp.facing === 1 ? westNode : eastNode;
-        continue;
-      }
-      const gate = state.units[armies[target.side].gate];
-      const gateNode = posts.length + camps.indexOf(target);
-      destinations[squad] = roadPaths[home][gateNode].find(node =>
-        (node === target.forwardPost || node === target.supplyPost) && !secure(points[node], camp.side)) ?? gateNode;
-      values[squad] *= 1 + 2 * (1 - gate.hp / gate.maxHp);
-      rallies[squad] = rallyPost(state, camp, squad);
-    }
-    const tasks = destinations.map((node, squad) => {
-      const origin = rallies[squad] ? points.indexOf(rallies[squad]) : home;
-      const eta = roadLengths[origin][node] / MARCH_SPEED_ESTIMATE;
-      const bySide = new Map();
-      for (const unit of alive) {
-        if (unit.side === camp.side) continue;
-        const pressure = unit.hp / unit.maxHp * Math.max(0, 1 - distance(unit, roadNodes[node]) / 750);
-        bySide.set(unit.side, (bySide.get(unit.side) ?? 0) + pressure);
-      }
-      const rivals = [...bySide.values()].sort((a, b) => b - a);
-      const pressure = rivals.reduce((sum, n, i) => sum + n * (i ? .35 : 1), 0);
-      const post = points[node];
-      let control = 1;
-      if (post && !isAssaultSquad(squad)) {
-        if (secure(post, camp.side)) control = .65;
-        else if (post.owner && post.owner !== camp.side) control = 1.7;
-      }
-      const value = values[squad] * control * (1 + Math.min(pressure, 8) / 4);
-      return { force: 0, required: Math.max(required[squad], 1 + pressure), value: eta <= TIME_LIMIT - state.time ? value : 0,
-        eta, capacity: amount };
-    });
-
-    let defenders = 0;
-    for (const unit of alive) {
-      if (unit.side !== camp.side) continue;
-      const health = unit.hp / unit.maxHp;
-      if (unit.squad === GATE_GUARD || unit.homeRelief) defenders += health * Math.max(0, 1 - distance(unit, camp) / 750);
-      if (unit.profile.role === 'commander') continue;
-      occupied[unit.squad].add(unit.member);
-      const squad = merged && unit.squad === SECOND_ATTACK ? MAIN_ATTACK : unit.squad;
-      if (unit.homeRelief && army.gateThreat > 0) continue;
-      const eta = remainingRoadLength(unit, destinations[squad]) / (unit.profile.speed * .73);
-      tasks[squad].force += health * Math.exp(-Math.max(0, eta - tasks[squad].eta) / 12);
-    }
-    for (const squad of [SUPPLY, FORWARD, GATE_GUARD]) tasks[squad].capacity = Math.max(0, GARRISON_LIMIT - occupied[squad].size);
-    for (const squad of [MAIN_ATTACK, SECOND_ATTACK]) {
-      if (passBattleStarted && !targets[squad - MAIN_ATTACK]) tasks[squad].capacity = 0;
-    }
-    if (merged) tasks[SECOND_ATTACK].capacity = 0;
-    const relief = Math.min(amount, Math.max(0, Math.ceil(army.gateThreat - defenders)));
-    tasks[GATE_GUARD].force += relief;
-    const allocation = bestAllocation(tasks, amount - relief);
-    const orders = [];
-    function addOrder(squad, homeRelief) {
-      let member = 0;
-      while (occupied[squad].has(member)) member++;
-      occupied[squad].add(member);
-      const slot = [0, 1, 2, 0, 2, 0][squad] * SQUAD_SIZE + orders.length;
-      orders.push({ slot, squad, member, rally: rallies[squad], homeRelief });
-    }
-    for (let i = 0; i < relief; i++) addOrder(CENTER_LINE, true);
-    for (const [squad, count] of allocation.entries()) {
-      for (let i = 0; i < count; i++) addOrder(squad, false);
-    }
-    return orders;
+  function rallyPost(state, camp) {
+    const node = getSafeRallyNode(state, camp);
+    return node < posts.length ? state.frontier.points[node] : null;
   }
 
-  function rallyPost(state, camp, squad = MAIN_ATTACK) {
-    const { points, armies } = state.frontier;
-    const target = attackTarget(state, camp.side, squad);
-    if (!target || state.units[armies[target.side].gate].hp <= 0) return null;
-    const enemies = state.units.filter(unit => unit.hp > 0 && !unit.structure && unit.side !== camp.side);
-    if (enemies.some(unit => distanceSquared(unit, camp) < 500 ** 2)) return null;
-    const path = roadPaths[posts.length + camps.indexOf(camp)][posts.length + camps.indexOf(target)];
-    let rally = null;
-    for (const index of path) {
-      const post = points[index];
-      if (!post) continue;
-      if (!secure(post, camp.side)) break;
-      if (index !== camp.supplyPost && enemies.every(unit => distanceSquared(unit, post) > 260 ** 2)) rally = post;
+  function computeHostileDijkstra(state, camp, alive, ownSpawns) {
+    const cfg = DISPATCH_CONFIG;
+    const { points } = state.frontier;
+    const n = roadNodes.length;
+    const linkThreat = new Float64Array(roadLinks.length);
+    const nodeThreat = new Float64Array(n);
+
+    for (const unit of alive) {
+      if (unit.side === camp.side) continue;
+      const pwr = unitBasePower(unit) * cfg.powerScale;
+      let bestLink = -1;
+      let bestDist2 = 680 ** 2;
+      for (let i = 0; i < roadLinks.length; i++) {
+        const [a, b] = roadLinks[i];
+        const sa = roadNodes[a];
+        const sb = roadNodes[b];
+        const dx = sb.x - sa.x;
+        const dy = sb.y - sa.y;
+        const t = Math.max(0, Math.min(1, ((unit.x - sa.x) * dx + (unit.y - sa.y) * dy) / (dx * dx + dy * dy)));
+        const d2 = (unit.x - sa.x - t * dx) ** 2 + (unit.y - sa.y - t * dy) ** 2;
+        if (d2 < bestDist2) {
+          bestDist2 = d2;
+          bestLink = i;
+        }
+      }
+      if (bestLink >= 0) linkThreat[bestLink] += pwr;
+      for (let v = 0; v < n; v++) {
+        if (distanceSquared(unit, roadNodes[v]) <= 480 ** 2) nodeThreat[v] += pwr * 0.35;
+      }
     }
-    return rally;
+
+    const neighbor = neighborCampOf(camp);
+    const neighborAlive = isCampAlive(state, neighbor);
+    const ownsKeep = secure(points[0], camp.side);
+    const neighborSoldiers = neighborAlive
+      ? alive.reduce((n, u) => n + Number(u.side === neighbor.side && u.profile.role !== 'commander'), 0)
+      : 0;
+    const crossBridgePenalty = !neighborAlive ? 0
+      : !ownsKeep ? cfg.crossBridgePenalty
+      : 18.0 * Math.min(1, neighborSoldiers / 16);
+    const oppositeFork = camp.facing === 1 ? eastNode : westNode;
+
+    const minCost = new Float64Array(n).fill(Infinity);
+    const bestSpawn = new Int16Array(n).fill(-1);
+    const visited = new Uint8Array(n);
+
+    for (const s of ownSpawns) {
+      minCost[s] = 0;
+      bestSpawn[s] = s;
+    }
+
+    for (let iter = 0; iter < n; iter++) {
+      let u = -1;
+      let best = Infinity;
+      for (let i = 0; i < n; i++) {
+        if (!visited[i] && minCost[i] < best) {
+          best = minCost[i];
+          u = i;
+        }
+      }
+      if (u < 0) break;
+      visited[u] = 1;
+
+      for (let i = 0; i < roadLinks.length; i++) {
+        const [a, b] = roadLinks[i];
+        if (a !== u && b !== u) continue;
+        const v = a === u ? b : a;
+        const travelTime = roadLengths[a][b] / MARCH_SPEED_ESTIMATE;
+        const enemyPower = linkThreat[i] + 0.5 * (nodeThreat[a] + nodeThreat[b]);
+        let weight = cfg.alpha * travelTime + cfg.beta * enemyPower;
+        if (crossBridgePenalty > 0 && ((a === 0 && b === oppositeFork) || (b === 0 && a === oppositeFork))) {
+          weight += crossBridgePenalty;
+        }
+        const cand = minCost[u] + weight;
+        if (cand < minCost[v]) {
+          minCost[v] = cand;
+          bestSpawn[v] = bestSpawn[u];
+        }
+      }
+    }
+    return { minCost, bestSpawn };
+  }
+
+  function analyzeNodeThreat(state, camp, nodeIndex, alive) {
+    const center = roadNodes[nodeIndex];
+    const radius2 = DISPATCH_CONFIG.enemySenseRadius ** 2;
+    const bySide = new Map();
+    let enemyPowerSum = 0;
+    let enemyArchers = 0;
+    let enemySpears = 0;
+    let enemyShields = 0;
+    let enemyCount = 0;
+    let myPower = 0;
+
+    for (const unit of alive) {
+      const d2 = distanceSquared(unit, center);
+      if (d2 > radius2) continue;
+      const distFactor = 1 - 0.35 * (Math.sqrt(d2) / DISPATCH_CONFIG.enemySenseRadius);
+      const p = unitBasePower(unit) * distFactor;
+      if (unit.side === camp.side) {
+        myPower += p;
+      } else {
+        enemyPowerSum += p;
+        enemyCount++;
+        if (unit.profile.weapon === 'bow') enemyArchers++;
+        else if (unit.profile.weapon === 'spear') enemySpears++;
+        else if (unit.profile.weapon === 'shield') enemyShields++;
+        bySide.set(unit.side, (bySide.get(unit.side) ?? 0) + p);
+      }
+    }
+    let maxEnemyPower = 0;
+    let weightedEnemyPower = 0;
+    const rivals = [...bySide.values()].sort((a, b) => b - a);
+    for (let i = 0; i < rivals.length; i++) {
+      if (i === 0) maxEnemyPower = rivals[i];
+      weightedEnemyPower += rivals[i] * (i === 0 ? 1 : 0.45);
+    }
+    return {
+      myPower,
+      enemyPower: weightedEnemyPower,
+      rawEnemyPower: enemyPowerSum,
+      maxEnemyPower,
+      enemyCount,
+      archerShare: enemyCount ? enemyArchers / enemyCount : 0,
+      spearShare: enemyCount ? enemySpears / enemyCount : 0,
+      shieldShare: enemyCount ? enemyShields / enemyCount : 0,
+    };
+  }
+
+  function senseNearbyEnemyComposition(state, camp, alive, ownSpawns) {
+    const activeNodes = new Set(ownSpawns);
+    for (const s of ownSpawns) {
+      for (const n1 of roadNeighbors[s]) {
+        activeNodes.add(n1);
+        for (const n2 of roadNeighbors[n1]) activeNodes.add(n2);
+      }
+    }
+    let total = 0;
+    let archers = 0;
+    let entangled = false;
+    const { points } = state.frontier;
+    for (const nodeIdx of activeNodes) {
+      if (nodeIdx < posts.length && points[nodeIdx].contested) entangled = true;
+    }
+    for (const unit of alive) {
+      if (unit.side === camp.side) continue;
+      for (const nodeIdx of activeNodes) {
+        if (distanceSquared(unit, roadNodes[nodeIdx]) <= 720 ** 2) {
+          total++;
+          if (unit.profile.weapon === 'bow') archers++;
+          break;
+        }
+      }
+    }
+    return { total, archerRatio: total ? archers / total : 0, hasNearbyEntangled: entangled };
+  }
+
+  function updateRecruitTemplate(state, camp, alive, ownSpawns, bestExecScore = 0) {
+    const army = state.frontier.armies[camp.side];
+    const { points } = state.frontier;
+    const comp = senseNearbyEnemyComposition(state, camp, alive, ownSpawns);
+    let myTotal = 0;
+    let myArchers = 0;
+    for (const u of alive) {
+      if (u.side !== camp.side || u.profile.role === 'commander') continue;
+      myTotal++;
+      if (u.profile.weapon === 'bow') myArchers++;
+    }
+    const myArcherRatio = myTotal ? myArchers / myTotal : 0;
+    const homeUnderPressure = army.gateThreat > 0.3 ||
+      (points[camp.supplyPost].owner && points[camp.supplyPost].owner !== camp.side) ||
+      points[camp.supplyPost].contested || points[camp.forwardPost].contested;
+
+    // Maintain a healthy frontline (~72%+ melee) because archers survive behind shields.
+    if (myArcherRatio >= 0.26 || comp.archerRatio > 0.40 || comp.hasNearbyEntangled || bestExecScore > 0.42) {
+      army.recruitTemplate = RECRUIT_TEMPLATES.breaker;
+    } else if (homeUnderPressure) {
+      army.recruitTemplate = RECRUIT_TEMPLATES.bastion;
+    } else {
+      army.recruitTemplate = RECRUIT_TEMPLATES.balanced;
+    }
+    return army.recruitTemplate;
+  }
+
+  function evaluateTargetUtility(state, camp, nodeIndex, minCost, nodeStats, alive) {
+    const cfg = DISPATCH_CONFIG;
+    const { points, armies } = state.frontier;
+    const army = armies[camp.side];
+    const homeNode = homeNodeOf(camp);
+    const w = army.weights;
+    const cost = minCost[nodeIndex];
+    const stats = nodeStats[nodeIndex];
+
+    let econ = 0;
+    let defend = 0;
+    let execute = 0;
+    let entangle = 0;
+
+    if (nodeIndex < posts.length) {
+      const post = points[nodeIndex];
+      const baseRate = nodeIndex === 0 ? 0.70 : post.rate;
+      const isHomeLane = nodeIndex === camp.supplyPost || nodeIndex === camp.forwardPost;
+      const isSafeOwned = secure(post, camp.side) && stats.enemyPower === 0;
+      const kappa = isSafeOwned ? (nodeIndex === 0 ? 0.25 : 0)
+        : isHomeLane ? 1.65
+        : post.owner === null ? 1.20 : 1.0;
+      econ = (baseRate * kappa) / (1 + cfg.gamma * cost);
+
+      if (post.owner === camp.side || isHomeLane) {
+        const iBase = isHomeLane ? 1.4 : 1.0;
+        if (stats.enemyPower > 0) {
+          defend = cfg.lambdaDef * (stats.enemyPower / 1.0) * iBase;
+        } else if (isHomeLane && !secure(post, camp.side) && state.time > 12) {
+          defend = cfg.lambdaDef * 1.6 * iBase;
+        }
+      }
+
+      if (post.contested || (post.claimant && post.claimant !== camp.side)) {
+        if (Math.abs(stats.myPower - stats.maxEnemyPower) <= cfg.entangleSquadPower) {
+          entangle = (cfg.lambdaEnt * baseRate) / (1 + 0.5 * cfg.gamma * cost);
+        }
+      }
+    } else {
+      const targetCamp = camps[nodeIndex - posts.length];
+      const targetGate = state.units[armies[targetCamp.side].gate];
+      if (!targetGate || targetGate.hp <= 0) return { utility: 0, econ: 0, defend: 0, execute: 0, entangle: 0 };
+
+      const hpRatio = targetGate.hp / targetGate.maxHp;
+      if (nodeIndex === homeNode) {
+        if (stats.enemyPower > 0 || army.gateThreat > 0) {
+          const threat = Math.max(stats.enemyPower, army.gateThreat);
+          defend = cfg.lambdaDef * (threat / Math.max(0.15, hpRatio)) * 2.5;
+        }
+      } else {
+        const enemySoldiers = alive.reduce((n, u) => n + Number(u.side === targetCamp.side && u.profile.role !== 'commander'), 0);
+        const openDoorBonus = (secure(points[targetCamp.supplyPost], camp.side) ? 10 : 0) +
+          (secure(points[targetCamp.forwardPost], camp.side) ? 6 : 0);
+        const finishBonus = 14 * (1 - hpRatio);
+        const effWorth = Math.max(enemySoldiers, 12) + openDoorBonus + finishBonus;
+        execute = (cfg.lambdaExec * effWorth) /
+          (Math.max(0.20, hpRatio) * (1 + cfg.gamma * cost) * (1 + cfg.deltaGuard * stats.enemyPower));
+      }
+    }
+
+    const utility = w.w1 * econ + w.w2 * defend + w.w3 * execute + w.w4 * entangle;
+    return { utility, econ, defend, execute, entangle };
+  }
+
+  function detectCriticalHomeThreat(state, camp, nodeStats, alive) {
+    const { points, armies } = state.frontier;
+    const army = armies[camp.side];
+    const homeNode = homeNodeOf(camp);
+    const gate = state.units[army.gate];
+    if (!gate || gate.hp <= 0) return null;
+
+    // Sum total enemy force inside our home lane so defense matches full incoming waves.
+    let branchThreat = 0;
+    const homeSpots = [roadNodes[homeNode], points[camp.supplyPost], points[camp.forwardPost]];
+    for (const u of alive) {
+      if (u.side === camp.side) continue;
+      if (homeSpots.some(p => distanceSquared(u, p) <= 780 ** 2)) {
+        branchThreat += unitBasePower(u);
+      }
+    }
+
+    const gateStats = nodeStats[homeNode];
+    const gateThreat = Math.max(army.gateThreat, gateStats.enemyPower);
+    if (gateThreat > 0.4 || (gate.hp < gate.maxHp * 0.85 && gateThreat > 0)) {
+      return { node: homeNode, threat: Math.max(1.2, gateThreat, branchThreat), isGateEmergency: true, name: camp.post };
+    }
+
+    if (state.time > 10) {
+      for (const idx of [camp.supplyPost, camp.forwardPost]) {
+        const post = points[idx];
+        const stats = nodeStats[idx];
+        if ((post.contested || (post.owner && post.owner !== camp.side)) && stats.enemyPower > 0) {
+          return { node: idx, threat: Math.max(stats.enemyPower, branchThreat), isGateEmergency: false, name: post.name };
+        }
+        if (post.owner === camp.side && stats.enemyPower >= 1.2) {
+          return { node: idx, threat: Math.max(stats.enemyPower, branchThreat), isGateEmergency: false, name: post.name };
+        }
+      }
+    }
+    return null;
+  }
+
+  function dispatchEmergencyDefense(state, camp, threat, alive) {
+    const war = state.frontier;
+    const target = threat.node;
+    const targetPos = roadNodes[target];
+    const homeNode = homeNodeOf(camp);
+    let defendersPower = 0;
+    for (const u of alive) {
+      if (u.side !== camp.side || u.profile.role === 'commander') continue;
+      const isTargetGuard = (target === homeNode && u.squadRole === 'GATE_GUARD') ||
+        (target === camp.supplyPost && u.squadRole === 'SUPPLY_GARRISON') ||
+        (target === camp.forwardPost && u.squadRole === 'FORWARD_GARRISON');
+      if (isTargetGuard || u.homeRelief || u.targetNode === target) {
+        if (distanceSquared(u, targetPos) < 900 ** 2 || u.homeRelief) {
+          defendersPower += unitBasePower(u);
+        }
+      }
+    }
+    const needed = Math.ceil(threat.threat * 1.35);
+    if (defendersPower >= needed) return;
+
+    // 1. Immediately break rally buffers (Emergency Bypass).
+    const candidates = alive.filter(u => u.side === camp.side && u.profile.role !== 'commander' &&
+      u.squadRole !== 'GATE_GUARD' && !u.homeRelief && u.targetNode !== target);
+    candidates.sort((a, b) => {
+      const aRally = a.squadRole === 'RALLYING' ? 0 : 1;
+      const bRally = b.squadRole === 'RALLYING' ? 0 : 1;
+      if (aRally !== bRally) return aRally - bRally;
+      return distanceSquared(a, targetPos) - distanceSquared(b, targetPos);
+    });
+
+    const squadId = ++war.nextSquadId;
+    for (const u of candidates) {
+      if (defendersPower >= needed) break;
+      // Do not recall troops currently deep inside an enemy base unless our own gate is threatened.
+      if (!threat.isGateEmergency && u.targetNode >= posts.length && u.targetNode !== homeNodeOf(camp) &&
+          distanceSquared(u, targetPos) > 3400 ** 2) continue;
+      Object.assign(u, {
+        homeRelief: true,
+        squadRole: 'EMERGENCY_DEFENSE',
+        squadTactic: 'HOLD_CHOKEPOINT',
+        targetNode: target,
+        post: target < posts.length ? target : -1,
+        attackingCamp: false,
+        marchToPass: false,
+        squadId,
+        assignedAt: state.time,
+        rallyNode: null,
+        march: null,
+        guardPost: null,
+      });
+      defendersPower += unitBasePower(u);
+    }
+  }
+
+  function calcCounterAdjustedPower(squad, targetStats, targetNode = 0) {
+    const isGate = targetNode >= posts.length;
+    let total = 0;
+    for (const u of squad) {
+      let mult = 1.0;
+      if (isGate) {
+        // Archers cannot damage gates; frontline melee delivers siege damage.
+        mult = u.profile.weapon === 'bow' ? 0.30 : 1.25;
+      } else if (u.profile.weapon === 'bow') {
+        mult = 1 + 0.20 * targetStats.spearShare - 0.20 * targetStats.shieldShare;
+      } else if (u.profile.weapon === 'spear' && targetStats.archerShare > 0.25) {
+        mult = 1.15 + 0.10 * targetStats.archerShare;
+      } else if (u.profile.weapon === 'shield' && targetStats.archerShare > 0.25) {
+        mult = 1.12;
+      }
+      total += unitBasePower(u) * mult;
+    }
+    return total;
+  }
+
+  function isOppositeSideNode(camp, nodeIndex) {
+    if (nodeIndex <= 0) return false;
+    if (nodeIndex < posts.length) {
+      const ownerCamp = camps.find(c => c.supplyPost === nodeIndex || c.forwardPost === nodeIndex);
+      return Boolean(ownerCamp && ownerCamp.facing !== camp.facing);
+    }
+    if (nodeIndex < posts.length + camps.length) {
+      return camps[nodeIndex - posts.length].facing !== camp.facing;
+    }
+    return false;
+  }
+
+  function estimateNeededPower(state, camp, targetNode, targetStats) {
+    const { points, armies } = state.frontier;
+    const army = armies[camp.side];
+    if (targetNode >= posts.length) {
+      const targetCamp = camps[targetNode - posts.length];
+      if (targetCamp.side === camp.side) return Math.max(2.0, targetStats.enemyPower * 1.2 + 1.0);
+      const gate = state.units[armies[targetCamp.side].gate];
+      const hpRatio = gate ? gate.hp / gate.maxHp : 0;
+      return Math.max(5.5, targetStats.enemyPower * 1.2 + 9.0 * Math.max(0.40, hpRatio));
+    }
+    const post = points[targetNode];
+    const base = targetNode === 0 ? 3.5 : 1.5;
+    if (secure(post, camp.side) && targetStats.enemyPower === 0) {
+      return targetNode === 0 ? 2.5 : 1.2;
+    }
+    return Math.max(base, targetStats.enemyPower * 1.15 + 1.0);
+  }
+
+  function getAssignedPower(camp, targetNode, excludeSet, alive) {
+    let power = 0;
+    for (const u of alive) {
+      if (u.side !== camp.side || u.profile.role === 'commander' || excludeSet.has(u)) continue;
+      if (u.squadRole === 'RALLYING') continue;
+      const dest = u.targetNode ?? u.post;
+      if (dest === targetNode) power += unitBasePower(u);
+    }
+    return power;
+  }
+
+  function selectSquadTactic(state, camp, targetNode, targetStats) {
+    const { points } = state.frontier;
+    if (targetNode >= posts.length && targetNode !== homeNodeOf(camp)) return 'BASE_RUSH';
+    const post = points[targetNode];
+    if (post?.contested || targetStats.archerShare > 0.35) return 'DIVE_BACKLINE';
+    if (post?.owner === camp.side || targetNode === homeNodeOf(camp)) return 'HOLD_CHOKEPOINT';
+    return 'FORMATION_PUSH';
+  }
+
+  function assignSquad(state, squad, targetNode, tactic, camp) {
+    const war = state.frontier;
+    const squadId = ++war.nextSquadId;
+    const attackingCamp = targetNode >= posts.length && targetNode !== homeNodeOf(camp);
+    for (const [idx, u] of squad.entries()) {
+      Object.assign(u, {
+        squadRole: 'FIELD_SQUAD',
+        squadTactic: tactic,
+        squadId,
+        targetNode,
+        post: targetNode < posts.length ? targetNode : -1,
+        attackingCamp,
+        marchToPass: false,
+        homeRelief: false,
+        rallyNode: null,
+        assignedAt: state.time,
+        member: idx,
+        march: null,
+        guardPost: null,
+      });
+    }
+  }
+
+  function collectReadySquads(state, camp, alive, scoredTargets, nodeStats) {
+    const cfg = DISPATCH_CONFIG;
+    const army = state.frontier.armies[camp.side];
+    const { points } = state.frontier;
+    const squads = [];
+
+    // 1. Check Rally Buffer waves.
+    const rallying = alive.filter(u => u.side === camp.side && u.profile.role !== 'commander' && u.squadRole === 'RALLYING');
+    if (rallying.length > 0) {
+      const top = scoredTargets.find(t => t.utility > 0);
+      const topThreat = top ? nodeStats[top.node].enemyPower : 0;
+      const minSize = (state.time < cfg.earlyPhaseDuration || army.waves < cfg.earlyPhaseWaves || topThreat < 4.0)
+        ? cfg.earlyRallyMinSize : cfg.standardRallyMinSize;
+      const earliest = Math.min(...rallying.map(u => u.rallyJoinedAt ?? state.time));
+      const latest = Math.max(...rallying.map(u => u.rallyJoinedAt ?? state.time));
+      const popNearCap = soldierCount(state, camp.side) >= cfg.popCapRelease;
+      const release = rallying.length >= minSize ||
+        state.time - latest >= cfg.rallyIdleWait ||
+        state.time - earliest >= cfg.rallyMaxWait ||
+        popNearCap;
+      if (release) {
+        // If we have a big 9+ wave and the top target is a small post, allow splitting 6 + remainder.
+        const top = scoredTargets.find(t => t.utility > 0);
+        const topNeed = top ? estimateNeededPower(state, camp, top.node, nodeStats[top.node]) : 9;
+        if (rallying.length >= 8 && top && top.node < posts.length && top.node !== 0 && topNeed <= 3.5) {
+          squads.push({ units: rallying.slice(0, 6), isFromRally: true });
+          squads.push({ units: rallying.slice(6), isFromRally: true });
+        } else {
+          squads.push({ units: rallying, isFromRally: true });
+        }
+      }
+    }
+
+    // 2. Opening fork reserve once pass battle begins.
+    if (state.frontier.passBattleStarted) {
+      const reserve = alive.filter(u => u.side === camp.side && u.profile.role !== 'commander' && u.squadRole === 'RESERVE_FORK');
+      if (reserve.length > 0) {
+        if (reserve.length >= 7) {
+          squads.push({ units: reserve.slice(0, Math.ceil(reserve.length / 2)), isFromRally: false });
+          squads.push({ units: reserve.slice(Math.ceil(reserve.length / 2)), isFromRally: false });
+        } else {
+          squads.push({ units: reserve, isFromRally: false });
+        }
+      }
+    }
+
+    // 3. Reassignable field units (dead target, safely captured excess, or anti-trickle abort).
+    const byTarget = new Map();
+    for (const u of alive) {
+      if (u.side !== camp.side || u.profile.role === 'commander' || u.squadRole !== 'FIELD_SQUAD') continue;
+      const t = u.targetNode;
+      if (t === undefined || t === null) continue;
+      const deadGate = t >= posts.length && !(state.units[state.frontier.armies[camps[t - posts.length].side].gate]?.hp > 0);
+      if (!deadGate && state.time - (u.assignedAt ?? 0) < cfg.commitLockSec) continue;
+      if (!byTarget.has(t)) byTarget.set(t, []);
+      byTarget.get(t).push(u);
+    }
+
+    const crossBridgeBlocked = !secure(points[0], camp.side) && isCampAlive(state, neighborCampOf(camp));
+    for (const [t, group] of byTarget.entries()) {
+      let releaseList = [];
+      let releasedFromNode = null;
+      if (crossBridgeBlocked && isOppositeSideNode(camp, t)) {
+        releaseList = group.filter(u => (u.x - CENTER.x) * camp.facing <= 260);
+        if (releaseList.length > 0) releasedFromNode = t;
+      } else if (t >= posts.length) {
+        const targetCamp = camps[t - posts.length];
+        const gate = state.units[state.frontier.armies[targetCamp.side].gate];
+        if (!gate || gate.hp <= 0) {
+          releaseList = group;
+          releasedFromNode = t;
+        }
+      } else {
+        const post = points[t];
+        const stats = nodeStats[t];
+        if (secure(post, camp.side) && stats.enemyPower === 0) {
+          const keepCount = t === 0 ? 2 : 0;
+          const sorted = group.slice().sort((a, b) => distanceSquared(a, post) - distanceSquared(b, post));
+          releaseList = sorted.slice(keepCount);
+          releasedFromNode = t;
+        } else if (secure(post, camp.side) && stats.enemyPower > 0) {
+          const groupPower = group.reduce((s, u) => s + unitBasePower(u), 0);
+          if (groupPower > Math.max(4.5, stats.enemyPower * 2.4)) {
+            const keepCount = Math.max(3, Math.ceil(stats.enemyPower * 1.5));
+            const sorted = group.slice().sort((a, b) => distanceSquared(a, post) - distanceSquared(b, post));
+            releaseList = sorted.slice(keepCount);
+            releasedFromNode = t;
+          }
+        } else if (post.owner !== camp.side && stats.enemyPower > 0) {
+          const totalAtTarget = group.reduce((s, u) => s + unitBasePower(u), 0);
+          if (totalAtTarget < 0.65 * stats.enemyPower) {
+            releaseList = group.filter(u => distanceSquared(u, roadNodes[t]) > 480 ** 2);
+          }
+        }
+      }
+      if (releaseList.length > 0) squads.push({ units: releaseList, isFromRally: false, releasedFromNode });
+    }
+    return squads;
+  }
+
+  function onDecisionTick(state, camp, alive) {
+    const cfg = DISPATCH_CONFIG;
+    const war = state.frontier;
+    const army = war.armies[camp.side];
+    const homeNode = homeNodeOf(camp);
+
+    const nodeStats = Array.from({ length: posts.length + camps.length }, (_, i) =>
+      analyzeNodeThreat(state, camp, i, alive));
+    const criticalThreat = detectCriticalHomeThreat(state, camp, nodeStats, alive);
+    army.criticalThreat = criticalThreat;
+
+    if (!criticalThreat) {
+      for (const u of alive) {
+        if (u.side === camp.side && u.homeRelief) {
+          u.homeRelief = false;
+          u.squadRole = 'FIELD_SQUAD';
+          if (u.targetNode >= posts.length) {
+            u.targetNode = 0;
+            u.post = 0;
+          }
+          u.assignedAt = state.time - cfg.commitLockSec;
+        }
+      }
+    }
+
+    const ownSpawns = getConnectedOwnedSpawns(state, camp, alive);
+    const { minCost } = computeHostileDijkstra(state, camp, alive, ownSpawns);
+    const neighbor = neighborCampOf(camp);
+    const neighborAlive = isCampAlive(state, neighbor);
+    const ownsKeep = secure(war.points[0], camp.side);
+    const neighborSoldiers = neighborAlive
+      ? alive.reduce((n, u) => n + Number(u.side === neighbor.side && u.profile.role !== 'commander'), 0)
+      : 0;
+    const crossBridgeBlocked = neighborAlive && !ownsKeep;
+
+    const scoredTargets = [];
+    let bestExecScore = 0;
+    for (let node = 0; node < posts.length + camps.length; node++) {
+      const evalRes = evaluateTargetUtility(state, camp, node, minCost, nodeStats, alive);
+      const jitter = 0.94 + nextFrontierRandom(war) * 0.12;
+      evalRes.utility *= jitter;
+      if (evalRes.execute > bestExecScore) bestExecScore = evalRes.execute;
+      scoredTargets.push({ node, ...evalRes });
+    }
+    scoredTargets.sort((a, b) => b.utility - a.utility);
+    army.scoredTargets = scoredTargets;
+    army.topTarget = scoredTargets[0]?.node ?? null;
+    army.topScore = scoredTargets[0]?.utility ?? 0;
+
+    updateRecruitTemplate(state, camp, alive, ownSpawns, bestExecScore);
+
+    if (criticalThreat) {
+      dispatchEmergencyDefense(state, camp, criticalThreat, alive);
+      if (criticalThreat.isGateEmergency) return;
+    }
+
+    if (!war.passBattleStarted) {
+      army.attackCamp = null;
+      army.secondaryAttackCamp = null;
+      return;
+    }
+
+    // Keep HUD attackCamp / secondaryAttackCamp synced to top offensive camp targets once pass battle begins.
+    const offensiveCamps = scoredTargets
+      .filter(t => t.node >= posts.length && t.node !== homeNode && t.utility > 0 &&
+        !(crossBridgeBlocked && isOppositeSideNode(camp, t.node)))
+      .map(t => camps[t.node - posts.length]);
+    army.attackCamp = offensiveCamps[0] ?? null;
+    army.secondaryAttackCamp = offensiveCamps[1] ?? offensiveCamps[0] ?? null;
+
+    const readySquads = collectReadySquads(state, camp, alive, scoredTargets, nodeStats);
+    const totalSoldiers = soldierCount(state, camp.side);
+    const popNearCap = totalSoldiers >= cfg.popCapRelease;
+
+    for (const { units: squad, isFromRally, releasedFromNode } of readySquads) {
+      if (!squad.length) continue;
+      const exclude = new Set(squad);
+      const meleeCount = squad.reduce((n, u) => n + Number(u.profile.weapon !== 'bow'), 0);
+      let assigned = false;
+
+      for (const { utility, node: target } of scoredTargets) {
+        if (utility <= 0 || target === releasedFromNode) continue;
+        if (crossBridgeBlocked && isOppositeSideNode(camp, target)) continue;
+        // Archer-only squads cannot break gates; require melee escort for gate siege.
+        if (target >= posts.length && target !== homeNode && meleeCount < 2) continue;
+        const stats = nodeStats[target];
+        const neededPower = estimateNeededPower(state, camp, target, stats);
+        const assignedPower = getAssignedPower(camp, target, exclude, alive);
+        const squadEffPower = calcCounterAdjustedPower(squad, stats, target);
+
+        // Gate 1: Anti-Overkill
+        if (assignedPower >= cfg.overkillRatio * neededPower) continue;
+
+        // Gate 2: Anti-Trickle (offensive / unowned contested nodes)
+        const targetPost = target < posts.length ? war.points[target] : null;
+        const isOwned = target === homeNode || (targetPost && targetPost.owner === camp.side);
+        if (!isOwned && stats.enemyPower > 0) {
+          if (assignedPower + squadEffPower < army.minEngageRatio * stats.enemyPower) continue;
+        }
+
+        const tactic = selectSquadTactic(state, camp, target, stats);
+        assignSquad(state, squad, target, tactic, camp);
+        assigned = true;
+        break;
+      }
+
+      // Fallback pass when army grows large or nears cap so mid/late pushes keep pressing.
+      if (!assigned && (popNearCap || (totalSoldiers >= 28 && squad.length >= 5))) {
+        for (const { utility, node: target } of scoredTargets) {
+          if (utility <= 0 || target === homeNode || target === releasedFromNode) continue;
+          if (crossBridgeBlocked && isOppositeSideNode(camp, target)) continue;
+          if (target >= posts.length && meleeCount < 2) continue;
+          const stats = nodeStats[target];
+          const targetPost = target < posts.length ? war.points[target] : null;
+          const isOwned = targetPost && targetPost.owner === camp.side;
+          if (isOwned && secure(targetPost, camp.side)) continue;
+          const assignedPower = getAssignedPower(camp, target, exclude, alive);
+          const squadEffPower = calcCounterAdjustedPower(squad, stats, target);
+          if (!isOwned && stats.enemyPower > 0 &&
+              assignedPower + squadEffPower < army.minEngageRatio * stats.enemyPower) continue;
+          const tactic = selectSquadTactic(state, camp, target, stats);
+          assignSquad(state, squad, target, tactic, camp);
+          assigned = true;
+          break;
+        }
+      }
+
+      // If rejected by Anti-Trickle, hold/retreat into safe rally buffer to wait for backup.
+      if (!assigned && !isFromRally) {
+        const rallyNode = getSafeRallyNode(state, camp, alive, ownSpawns, army.topTarget);
+        for (const [idx, u] of squad.entries()) {
+          Object.assign(u, {
+            squadRole: 'RALLYING',
+            squadTactic: 'RALLY',
+            rallyNode,
+            targetNode: rallyNode,
+            rallyJoinedAt: state.time,
+            attackingCamp: false,
+            member: idx,
+            march: null,
+            guardPost: null,
+          });
+        }
+      }
+    }
+  }
+
+  function reinforcementPlan(state, camp, amount) {
+    const war = state.frontier;
+    const army = war.armies[camp.side];
+    const alive = state.units.filter(u => u.hp > 0 && !u.structure);
+    const ownSpawns = getConnectedOwnedSpawns(state, camp, alive);
+    const nodeStats = Array.from({ length: posts.length + camps.length }, (_, i) =>
+      analyzeNodeThreat(state, camp, i, alive));
+    const template = updateRecruitTemplate(state, camp, alive, ownSpawns);
+    const criticalThreat = detectCriticalHomeThreat(state, camp, nodeStats, alive);
+    const rallyNode = getSafeRallyNode(state, camp, alive, ownSpawns, army.topTarget);
+    const rally = rallyNode < posts.length ? war.points[rallyNode] : null;
+    const homeNode = homeNodeOf(camp);
+
+    const orders = [];
+    for (let i = 0; i < amount; i++) {
+      const weapon = template.roles[i % template.roles.length];
+      const homeRelief = Boolean(criticalThreat?.isGateEmergency);
+      orders.push({
+        slot: i,
+        squad: homeRelief ? CENTER_LINE : SUPPLY,
+        member: i,
+        weapon,
+        rally: homeRelief ? null : rally,
+        rallyNode: homeRelief ? homeNode : rallyNode,
+        targetNode: homeRelief ? criticalThreat.node : rallyNode,
+        squadRole: homeRelief ? 'EMERGENCY_DEFENSE' : 'RALLYING',
+        squadTactic: homeRelief ? 'HOLD_CHOKEPOINT' : 'RALLY',
+        homeRelief,
+      });
+    }
+    return orders;
   }
 
   function saluteCapture(state, point, alive) {
@@ -942,12 +1771,16 @@
     }
     if (remaining.length < 2) return remaining[0]?.side ?? null;
     const alive = state.units.filter(unit => unit.hp > 0 && !unit.structure);
+    const wasPassStarted = war.passBattleStarted;
     if (!war.passBattleStarted) {
       for (const unit of alive) {
         if ((unit.post === 0 || unit.attackingCamp) && unit.x >= west.x && unit.x <= east.x &&
             Math.abs(unit.y - CENTER.y) <= PASS_LANE_OFFSET + 90) passArrivals.add(unit.side);
       }
-      war.passBattleStarted = remaining.every(({ side }) => passArrivals.has(side));
+      war.passBattleStarted = remaining.every(({ side }) => passArrivals.has(side)) || state.time >= 35;
+      if (war.passBattleStarted && !wasPassStarted) {
+        for (const home of remaining) armies[home.side].decisionAt = state.time;
+      }
     }
     const grainBefore = Math.floor(armies.ally.grain + .0001);
     const newSuppliers = [];
@@ -990,11 +1823,15 @@
         army.gateThreat += unit.hp / unit.maxHp * (1 - distance(unit, home) / 750);
       }
     }
-    if (war.passBattleStarted) {
-      for (const home of remaining) {
-        const army = armies[home.side];
-        if (army.attackCamp && army.secondaryAttackCamp && sides.has(army.attackCamp.side) && sides.has(army.secondaryAttackCamp.side)) continue;
-        updateAttackTargets(state, army);
+    for (const home of remaining) {
+      const army = armies[home.side];
+      if ((army.attackCamp && !isCampAlive(state, army.attackCamp)) ||
+          (army.secondaryAttackCamp && !isCampAlive(state, army.secondaryAttackCamp))) {
+        army.decisionAt = Math.min(army.decisionAt, state.time);
+      }
+      if (state.time + 1e-8 >= army.decisionAt) {
+        onDecisionTick(state, home, alive);
+        army.decisionAt = state.time + DISPATCH_CONFIG.decisionInterval;
       }
     }
     if (newSuppliers.length && Math.floor(armies.ally.grain + .0001) > grainBefore) {
@@ -1035,9 +1872,12 @@
     return count;
   }
 
-  const api = { arena, ARMY_SIZE, ARMY_CAP, GRAIN_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT, boundaryPoint,
-    travel, canFight, projectileRange, fortificationContact, postOutline, inPost, medicineAvailable, deployment, gateOpen, create, objective, tick,
-    soldierCount, availableRecruits, reserveRecruits, supplyIncome, bestAllocation, reinforcementPlan, rallyPost, attackTarget };
+  const api = { arena, ARMY_SIZE, ARMY_CAP, GRAIN_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT,
+    DISPATCH_CONFIG, PERSONAS, RECRUIT_TEMPLATES, roadNodes,
+    boundaryPoint, travel, canFight, projectileRange, fortificationContact, postOutline, inPost, medicineAvailable,
+    deployment, gateOpen, create, objective, tick, soldierCount, availableRecruits, reserveRecruits, supplyIncome,
+    reinforcementPlan, rallyPost, getSafeRallyNode, attackTarget, unitTargetCampSide, computeHostileDijkstra,
+    evaluateTargetUtility, onDecisionTick, remainingRoadLength };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.SkirmishFrontier = api;
 })();
