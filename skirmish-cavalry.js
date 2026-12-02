@@ -3,9 +3,6 @@
 
   const { polygon, joint, createRig } = globalThis.SkirmishRig;
   const { drawWeapon } = globalThis.SkirmishSpearman;
-  const TURN_TIME = .14;
-  const TURN_MIDPOINT = .14;
-  const TURN_MIN_WIDTH = .40;
   const atlas = new Image();
   const parts = {
     torso: { crop: [44, 83, 180, 166], top: [150, 241] },
@@ -26,20 +23,6 @@
 
   function load() {
     atlas.src = './art/spearman-atlas.png';
-  }
-
-  function updateTurn(unit, dt) {
-    const turn = unit.visualTurn ?? unit.facing;
-    const offset = unit.facing - turn;
-    unit.visualTurn = turn + Math.sign(offset) * Math.min(Math.abs(offset), 2 * dt / TURN_TIME);
-    unit.visualFacing ??= unit.facing;
-    // Keep one silhouette facing the same way until the turn has passed its midpoint.
-    if (unit.visualFacing * unit.visualTurn < -TURN_MIDPOINT) unit.visualFacing *= -1;
-  }
-
-  function facingScale(unit) {
-    const width = TURN_MIN_WIDTH + (1 - TURN_MIN_WIDTH) * Math.abs(unit.visualTurn ?? unit.facing);
-    return (unit.visualFacing ?? unit.facing) * width;
   }
 
   function drawArmor(ctx, hip, lean, gait, cloth) {
@@ -95,7 +78,9 @@
   function draw(ctx, unit, gait, jumpLean, targetMounted) {
     if (!atlas.naturalWidth) return 148;
     const { action, side } = unit;
-    const charge = action?.charge ? ease((action.windup + action.rush - action.left) / action.windup) : 0;
+    const charge = action?.charge ? ease((action.windup + action.rush - action.left) / action.windup)
+      : unit.drillRun?.phase === 'run' ? ease(unit.drillRun.speed / globalThis.SkirmishChargeDrill.CHARGE_SPEED)
+        : unit.cavalryRun?.stage === 'charge' ? ease(unit.cavalryRun.speed / globalThis.FrontierCavalry.CHARGE_SPEED) : 0;
     const stabbing = action?.kind === 'attack';
     const windup = stabbing && !action.hit ? clamp(1 - action.left / action.windup) : 0;
     const thrust = stabbing ? (action.hit ? ease(action.left / action.recovery) : ease((windup - .35) / .65)) : 0;
@@ -130,5 +115,5 @@
     return 8 - Math.min(-147, grip.y + grip.tip * grip.lengthScale * Math.sin(grip.angle));
   }
 
-  globalThis.SkirmishCavalry = { load, draw, updateTurn, facingScale };
+  globalThis.SkirmishCavalry = { load, draw };
 })();

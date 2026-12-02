@@ -15,14 +15,17 @@
       ['frontier-spectator', '四军争关 · 观察者', './skirmish.html?level=frontier&spectator=1'],
     ]],
     ['训练', [
+      ['frontier-cavalry', '雁回关 · 骑兵测试', './skirmish.html?level=frontier-cavalry'],
       ['dummy', '木桩练习', './skirmish.html?training=dummy'],
       ['duel', '1v1 对练', './skirmish.html?training=duel'],
+      ['charge', '铁骑冲锋', './skirmish.html?training=charge'],
       ['commander', '白袍小将练习', './skirmish.html?training=commander'],
     ]],
   ];
 
-  let current = ['dummy', 'duel', 'commander'].includes(training) ? training : 'battle';
+  let current = ['dummy', 'duel', 'commander', 'charge'].includes(training) ? training : 'battle';
   if (query.get('level') === 'frontier') current = spectator ? 'frontier-spectator' : 'frontier';
+  if (query.get('level') === 'frontier-cavalry') current = 'frontier-cavalry';
 
   const links = [];
   for (const [group, destinations] of groups) {
@@ -52,7 +55,7 @@
     const ford = arena.value === 'ford';
     for (const { id, href, link } of links) {
       const separator = href.includes('?') ? '&' : '?';
-      link.href = ford && !['frontier', 'frontier-spectator'].includes(id) ? `${href}${separator}arena=ford` : href;
+      link.href = ford && !href.includes('level=') && id !== 'charge' ? `${href}${separator}arena=ford` : href;
     }
   }
 

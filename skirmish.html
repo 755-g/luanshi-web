@@ -36,6 +36,8 @@
       <div class="frontier-tools" id="frontier-tools" hidden>
         <button id="frontier-map-toggle" type="button" aria-pressed="false">全图 <kbd>M</kbd></button>
         <button id="frontier-recruit" type="button">征兵 <kbd>R</kbd></button>
+        <button id="frontier-follow-cavalry" type="button" aria-pressed="false" hidden>骑兵镜头 <kbd>Q</kbd></button>
+        <button id="frontier-slow-cavalry" type="button" aria-pressed="false" hidden><span>速度 1×</span></button>
       </div>
       <div class="field-topline"><span><i></i><span id="skirmish-location">落日原 · 武将演武</span></span><span class="skirmish-objective" id="skirmish-objective" aria-live="polite" hidden></span><span id="skirmish-clock">列阵待发</span></div>
       <div class="skirmish-ready" id="skirmish-ready">
@@ -45,6 +47,7 @@
           <label>战场<select id="skirmish-arena"><option value="plain">落日原</option><option value="ford">苇渡滩</option></select></label>
           <label hidden>我方<select id="training-player"><option value="spear">长枪</option><option value="shield">刀盾</option></select></label>
           <label hidden>对手<select id="training-opponent"><option value="shield">刀盾</option><option value="spear">长枪</option></select></label>
+          <label hidden>阵型<select id="charge-formation"><option value="loose">散兵</option><option value="shield">密集盾阵</option><option value="spear">架枪阵</option></select></label>
         </div>
         <div class="skirmish-ready-actions">
           <button id="skirmish-start" type="button">开战 <kbd>Space</kbd></button>
@@ -72,11 +75,18 @@
         <button class="command-button" id="skirmish-dash" type="button"><kbd>左 Shift</kbd><span><b>闪避</b><small>快速位移</small></span><output></output></button>
         <button class="command-button skirmish-medicine" id="skirmish-medicine" type="button" hidden><kbd>H</kbd><span><b>伤药</b><small>包扎恢复 25% 生命</small></span><output></output></button>
       </div>
+      <div class="command-actions charge-actions" hidden>
+        <button class="command-button" id="charge-launch" type="button"><kbd>Space</kbd><span><b>冲锋</b><small>加速接敌</small></span></button>
+        <button class="command-button" id="charge-rally" type="button"><kbd>R</kbd><span><b>回旗集结</b><small>退回起跑线</small></span></button>
+        <button class="command-button" id="charge-follow" type="button"><kbd>J</kbd><span><b>步兵跟进</b><small>从缺口穿过阵线</small></span></button>
+      </div>
       <button class="restart-icon" id="skirmish-restart" type="button" title="重新列阵" aria-label="重新列阵">↻</button>
     </footer>
   </main>
   <script src="./skirmish-frontier.js"></script>
   <script src="./skirmish-mounted-combo.js"></script>
+  <script src="./skirmish-charge-drill.js"></script>
+  <script src="./skirmish-frontier-cavalry.js"></script>
   <script src="./skirmish-rules.js"></script>
   <script src="./skirmish-rig.js"></script>
   <script src="./skirmish-spearman.js"></script>

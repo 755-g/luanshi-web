@@ -26,6 +26,7 @@
   const SQUAD_SIZE = 6;
   const GARRISON_LIMIT = 3;
   const [SUPPLY, CENTER_LINE, FORWARD, MAIN_ATTACK, SECOND_ATTACK, GATE_GUARD] = [0, 1, 2, 3, 4, 5];
+  const CAVALRY_OPENING_DURATION = 20;
   const MARCH_SPEED_ESTIMATE = 180; // Map units per second for a mixed infantry wave.
   const isAssaultSquad = squad => squad === MAIN_ATTACK || squad === SECOND_ATTACK;
   const openingSquads = [
@@ -33,10 +34,15 @@
     CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE,
     MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK, SECOND_ATTACK, SECOND_ATTACK,
   ];
-  const openingOrders = openingSquads.map((squad, index) => ({
+  const cavalryOpeningSquads = [GATE_GUARD, SUPPLY, GATE_GUARD, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK,
+    CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, CENTER_LINE, SECOND_ATTACK,
+    FORWARD, MAIN_ATTACK, SECOND_ATTACK, MAIN_ATTACK, MAIN_ATTACK, MAIN_ATTACK];
+  const ordersFor = squads => squads.map((squad, index) => ({
     squad,
-    member: openingSquads.slice(0, index).filter(other => isAssaultSquad(squad) ? isAssaultSquad(other) : other === squad).length,
+    member: squads.slice(0, index).filter(other => isAssaultSquad(squad) ? isAssaultSquad(other) : other === squad).length,
   }));
+  const openingOrders = ordersFor(openingSquads);
+  const cavalryOpeningOrders = ordersFor(cavalryOpeningSquads);
 
   const DISPATCH_CONFIG = Object.freeze({
     decisionInterval: 2.0,
@@ -325,6 +331,8 @@
     ]),
   ];
   const arena = { id: 'frontier', name: '雁回关', ...SIZE, camps, posts, aidStation, obstacles, buildings, campWalls, field, roads };
+  const cavalryArena = { ...arena, camps: camps.slice(0, 2) };
+  const campMasks = Object.fromEntries(camps.map(({ side }, index) => [side, 1 << index]));
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const distanceSquared = (a, b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
   const edges = outline.map(([x, y], index) => {
@@ -432,9 +440,8 @@
     const gates = unit.frontierGates;
     if (!gates) return 0;
     let mask = 0;
-    for (let index = 0; index < gates.length; index++) {
-      const gate = gates[index];
-      if (gate.hp > 0 && gate.side !== unit.side && target !== gate) mask |= 1 << index;
+    for (const gate of gates) {
+      if (gate.hp > 0 && gate.side !== unit.side && target !== gate) mask |= campMasks[gate.side];
     }
     return mask;
   }
@@ -631,6 +638,7 @@
   }
 
   function create(random = Math.random, options = {}) {
+    const activeCamps = options.cavalryTest ? cavalryArena.camps : camps;
     const pickPersona = side => {
       const forced = options.personas?.[side];
       if (forced && PERSONAS[forced]) return PERSONAS[forced];
@@ -645,8 +653,9 @@
       passBattleStarted: false,
       nextSquadId: 10,
       rngState: seedBase || 13579,
-      armies: Object.fromEntries(camps.map(({ side }) => {
+      armies: Object.fromEntries(activeCamps.map(({ side }) => {
         const persona = pickPersona(side);
+        const openingRival = options.cavalryTest ? activeCamps.find(other => other.side !== side) : null;
         return [side, {
           gate: null,
           grain: 12,
@@ -659,9 +668,9 @@
           weights: { w1: persona.w1, w2: persona.w2, w3: persona.w3, w4: persona.w4 },
           minEngageRatio: persona.minEngageRatio,
           recruitTemplate: RECRUIT_TEMPLATES.balanced,
-          decisionAt: random() * .4,
-          attackCamp: null,
-          secondaryAttackCamp: null,
+          decisionAt: options.cavalryTest ? CAVALRY_OPENING_DURATION : random() * .4,
+          attackCamp: openingRival,
+          secondaryAttackCamp: openingRival,
           topTarget: null,
           topScore: 0,
           criticalThreat: null,
@@ -680,7 +689,7 @@
   const campIndexOf = camp => camps.indexOf(camp);
   const homeNodeOf = camp => posts.length + campIndexOf(camp);
   const neighborCampOf = camp => camps.find(other => other !== camp && other.facing === camp.facing);
-  const isCampAlive = (state, camp) => Boolean(camp && state.units[state.frontier.armies[camp.side].gate]?.hp > 0);
+  const isCampAlive = (state, camp) => Boolean(camp && state.units[state.frontier.armies[camp.side]?.gate]?.hp > 0);
 
   function unitBasePower(unit) {
     if (!unit || unit.hp <= 0 || unit.structure) return 0;
@@ -780,7 +789,8 @@
       unit.march.next++;
     }
     if (assemble) return assemblyWaypoint(unit);
-    return targetCamp ? waypoint(unit, nodes[destination], destination) : yardWaypoint(unit, points[destination], destination);
+    const post = points[destination];
+    return post ? yardWaypoint(unit, post, destination) : waypoint(unit, nodes[destination], destination);
   }
 
   function attackTarget(state, side, squad) {
@@ -1233,7 +1243,7 @@
     let execute = 0;
     let entangle = 0;
 
-    if (nodeIndex < posts.length) {
+    if (nodeIndex < posts.length && !points[nodeIndex].inactive) {
       const post = points[nodeIndex];
       const baseRate = nodeIndex === 0 ? 0.70 : post.rate;
       const isHomeLane = nodeIndex === camp.supplyPost || nodeIndex === camp.forwardPost;
@@ -1257,9 +1267,9 @@
           entangle = (cfg.lambdaEnt * baseRate) / (1 + 0.5 * cfg.gamma * cost);
         }
       }
-    } else {
+    } else if (nodeIndex >= posts.length) {
       const targetCamp = camps[nodeIndex - posts.length];
-      const targetGate = state.units[armies[targetCamp.side].gate];
+      const targetGate = state.units[armies[targetCamp.side]?.gate];
       if (!targetGate || targetGate.hp <= 0) return { utility: 0, econ: 0, defend: 0, execute: 0, entangle: 0 };
 
       const hpRatio = targetGate.hp / targetGate.maxHp;
@@ -1520,7 +1530,7 @@
       if (u.side !== camp.side || u.profile.role === 'commander' || u.squadRole !== 'FIELD_SQUAD') continue;
       const t = u.targetNode;
       if (t === undefined || t === null) continue;
-      const deadGate = t >= posts.length && !(state.units[state.frontier.armies[camps[t - posts.length].side].gate]?.hp > 0);
+      const deadGate = t >= posts.length && !isCampAlive(state, camps[t - posts.length]);
       if (!deadGate && state.time - (u.assignedAt ?? 0) < cfg.commitLockSec) continue;
       if (!byTarget.has(t)) byTarget.set(t, []);
       byTarget.get(t).push(u);
@@ -1535,8 +1545,7 @@
         if (releaseList.length > 0) releasedFromNode = t;
       } else if (t >= posts.length) {
         const targetCamp = camps[t - posts.length];
-        const gate = state.units[state.frontier.armies[targetCamp.side].gate];
-        if (!gate || gate.hp <= 0) {
+        if (!isCampAlive(state, targetCamp)) {
           releaseList = group;
           releasedFromNode = t;
         }
@@ -1763,7 +1772,7 @@
   function tick(state, dt) {
     const war = state.frontier;
     const { points, armies, passArrivals } = war;
-    const remaining = camps.filter(camp => state.units[armies[camp.side].gate].hp > 0);
+    const remaining = state.arena.camps.filter(camp => state.units[armies[camp.side].gate].hp > 0);
     const sides = new Set(remaining.map(camp => camp.side));
     for (const unit of state.units) {
       if (unit.hp <= 0 || sides.has(unit.side)) continue;
@@ -1778,13 +1787,14 @@
             Math.abs(unit.y - CENTER.y) <= PASS_LANE_OFFSET + 90) passArrivals.add(unit.side);
       }
       war.passBattleStarted = remaining.every(({ side }) => passArrivals.has(side)) || state.time >= 35;
-      if (war.passBattleStarted && !wasPassStarted) {
+      if (war.passBattleStarted && !wasPassStarted && !state.cavalryTest) {
         for (const home of remaining) armies[home.side].decisionAt = state.time;
       }
     }
     const grainBefore = Math.floor(armies.ally.grain + .0001);
     const newSuppliers = [];
     for (const [index, point] of points.entries()) {
+      if (point.inactive) continue;
       if (point.owner && !sides.has(point.owner)) {
         point.owner = null;
         point.awaitingSupply = false;
@@ -1872,7 +1882,7 @@
     return count;
   }
 
-  const api = { arena, ARMY_SIZE, ARMY_CAP, GRAIN_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT,
+  const api = { arena, cavalryArena, cavalryOpeningOrders, ARMY_SIZE, ARMY_CAP, GRAIN_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT,
     DISPATCH_CONFIG, PERSONAS, RECRUIT_TEMPLATES, roadNodes,
     boundaryPoint, travel, canFight, projectileRange, fortificationContact, postOutline, inPost, medicineAvailable,
     deployment, gateOpen, create, objective, tick, soldierCount, availableRecruits, reserveRecruits, supplyIncome,

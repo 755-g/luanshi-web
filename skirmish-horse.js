@@ -26,6 +26,21 @@
     [0, -4, -.035], [.12, -2, -.075], [.28, -7, -.115], [.39, -6, .035],
     [.52, -2, .08], [.66, -8, .035], [.81, -14, -.025], [1, -4, -.035],
   ];
+  const walkStride = [
+    [0, 19, 0], [.30, 1, 0], [.62, -19, 0], [.73, -13, 6],
+    [.85, 6, 9], [.95, 17, 4], [1, 19, 0],
+  ];
+  const trotStride = [
+    [0, 28, 0], [.21, 1, 0], [.46, -30, 0], [.60, -25, 18],
+    [.74, -4, 24], [.89, 26, 15], [1, 28, 0],
+  ];
+  const walkBody = [
+    [0, -1, .014], [.25, -3, -.016], [.50, -1, .012], [.75, -3, -.013], [1, -1, .014],
+  ];
+  const trotBody = [
+    [0, -1, -.017], [.17, 2, .022], [.38, -8, -.025], [.50, -1, -.017],
+    [.67, 2, .022], [.88, -8, -.025], [1, -1, -.017],
+  ];
   const foreJump = [
     [0, 0, 0], [.055, 6, 0], [.12, -10, 18], [.23, -26, 44], [.38, -28, 47],
     [.54, -20, 43], [.64, 11, 28], [.72, 36, 9], [.77, 36, 0],
@@ -47,16 +62,16 @@
   const legs = [
     { cut: 'M456 596 H566 V660 L536 725 L525 819 L607 969 V992 H415 V717 L421 681 L436 633 Z',
       root: { x: 513, y: 596 }, knee: { x: 461, y: 717 }, hoof: { x: 545, y: 963 },
-      contact: 0, stride: hindStride, jump: hindJump, jumpLag: .07, bend: -1 },
+      contact: 0, walkContact: 0, trotContact: 0, stride: hindStride, jump: hindJump, jumpLag: .07, bend: -1 },
     { cut: 'M1005 595 H1116 V654 L1092 728 L1131 1024 H986 V721 L990 660 Z',
       root: { x: 1056, y: 595 }, knee: { x: 1024, y: 745 }, hoof: { x: 1070, y: 995 },
-      contact: .34, stride: foreStride, jump: foreJump, jumpLag: .061, bend: 1 },
+      contact: .34, walkContact: .25, trotContact: .5, stride: foreStride, jump: foreJump, jumpLag: .061, bend: 1 },
     { cut: 'M331 596 H456 L436 633 L421 681 L400 717 L392 1024 H231 V890 L260 836 L272 776 L281 716 L290 688 L311 647 Z',
       root: { x: 389, y: 596 }, knee: { x: 331, y: 705 }, hoof: { x: 305, y: 993 },
-      contact: .11, stride: hindStride, jump: hindJump, jumpLag: 0, bend: -1 },
+      contact: .11, walkContact: .5, trotContact: .5, stride: hindStride, jump: hindJump, jumpLag: 0, bend: -1 },
     { cut: 'M908 595 H1005 L990 660 L986 721 V1024 H833 V802 L871 725 Z',
       root: { x: 961, y: 595 }, knee: { x: 926, y: 755 }, hoof: { x: 924, y: 1018 },
-      contact: .46, stride: foreStride, jump: foreJump, jumpLag: 0, bend: 1 },
+      contact: .46, walkContact: .75, trotContact: 0, stride: foreStride, jump: foreJump, jumpLag: 0, bend: 1 },
   ].map(leg => ({
     ...leg, mask: new Path2D(leg.cut),
     upper: Math.hypot(leg.knee.x - leg.root.x, leg.knee.y - leg.root.y),
@@ -75,6 +90,28 @@
     const next = frames[end];
     const weight = (phase - previous[0]) / (next[0] - previous[0]);
     return previous.slice(1).map((value, i) => value + (next[i + 1] - value) * weight);
+  }
+
+  function blendSpeed(speed, min, max) {
+    const t = Math.max(0, Math.min(1, (speed - min) / (max - min)));
+    return t * t * (3 - 2 * t);
+  }
+
+  function locomotionAt(speed) {
+    const motion = blendSpeed(speed, 8, 62);
+    const trotBlend = blendSpeed(speed, 108, 162);
+    const gallop = blendSpeed(speed, 200, 257);
+    const walk = 1 - trotBlend;
+    const trot = trotBlend - gallop;
+    return { walk, trot, gallop, motion, effort: motion * (.30 * walk + .64 * trot + gallop),
+      strideLength: 92 * walk + 148 * trot + STRIDE_LENGTH * gallop };
+  }
+
+  function blendStride(fast, walkFrames, trotFrames, walkPhase, trotPhase, { walk, trot, gallop }) {
+    const slowPose = walk > 0 ? poseAt(walkFrames, walkPhase) : [0, 0];
+    const trotPose = trot > 0 ? poseAt(trotFrames, trotPhase) : [0, 0];
+    return [fast[0] * gallop + slowPose[0] * walk + trotPose[0] * trot,
+      fast[1] * gallop + slowPose[1] * walk + trotPose[1] * trot];
   }
 
   function drawShadow(ctx, lift) {
@@ -110,9 +147,11 @@
     ctx.restore();
   }
 
-  function drawLeg(ctx, leg, cycle, gait, bob, pitch, length, jump) {
+  function drawLeg(ctx, leg, cycle, gait, bob, pitch, length, jump, locomotion) {
     const phase = (cycle + 1 - leg.contact) % 1;
-    const [extension, hoofLift] = poseAt(leg.stride, phase);
+    const stride = poseAt(leg.stride, phase);
+    const [extension, hoofLift] = locomotion ? blendStride(stride, walkStride, trotStride,
+      (cycle + 1 - leg.walkContact) % 1, (cycle + 1 - leg.trotContact) % 1, locomotion) : stride;
     const jumpPhase = jump?.progress;
     const jumpFrame = jumpPhase == null ? null : Math.max(0, jumpPhase - leg.jumpLag * Math.sin(jumpPhase * Math.PI));
     const [reach, tuck] = jumpFrame == null ? [0, 0] : poseAt(leg.jump, jumpFrame);
@@ -182,10 +221,12 @@
     ctx.restore();
   }
 
-  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null) {
+  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null) {
     if (!artwork.naturalWidth) return -(jump?.height || 0);
     const phase = cycle % 1;
-    const [lift, cant] = poseAt(bodyStride, phase);
+    const bodyPose = poseAt(bodyStride, phase);
+    const [lift, cant] = locomotion ? blendStride(bodyPose, walkBody, trotBody, phase, phase, locomotion) : bodyPose;
+    const effort = locomotion?.effort ?? gait;
     const [gather, jumpPitch, stretch] = jump?.progress == null ? [0, 0, 0] : poseAt(bodyJump, jump.progress);
     const energy = jump?.energy ?? 1;
     const bob = lift * gait + gather * energy;
@@ -209,16 +250,16 @@
     ctx.translate(-ORIGIN_X, -GROUND_Y);
     if (gait > .03 || jump?.blend > 0) {
       const trail = jump?.progress == null ? 0 : Math.sin(Math.PI * jump.progress) * jump.blend * energy;
-      drawTail(ctx, phase, Math.max(gait, 1.17 * trail));
-      for (const leg of legs) drawLeg(ctx, leg, phase, gait, bob, pitch, length, jump);
+      drawTail(ctx, phase, Math.max(effort, 1.17 * trail));
+      for (const leg of legs) drawLeg(ctx, leg, phase, gait, bob, pitch, length, jump, locomotion);
       ctx.clip(body, 'evenodd');
     }
     ctx.drawImage(artwork, 0, 0, WIDTH, HEIGHT);
     ctx.restore();
-    if (mounted) drawReins(ctx, pitch, length, gait, jump?.lean || 0);
+    if (mounted) drawReins(ctx, pitch, length, effort, jump?.lean || 0);
     ctx.restore();
     return -elevation;
   }
 
-  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH };
+  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH, locomotionAt };
 })();

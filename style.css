@@ -23,10 +23,12 @@
 .skirmish-shell[data-training] .skirmish-team{grid-template-columns:minmax(0,1fr)}
 .skirmish-shell[data-training] .skirmish-ready{top:41px;transform:translateX(-50%)}
 .skirmish-shell[data-training="commander"] .skirmish-rosters,.command-button[hidden]{display:none}
+.skirmish-shell[data-training="charge"] .skirmish-rosters,.skirmish-deck .command-actions[hidden]{display:none}
 .skirmish-shell[data-frontier] .skirmish-rosters,.army-readout[hidden]{display:none}
 .skirmish-shell[data-frontier] .skirmish-field{height:clamp(370px,calc(100dvh - 220px),660px)}
 .frontier-armies{gap:7px;flex-wrap:wrap;justify-content:center}
 .frontier-faction{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border:1px solid #bca48140;color:#8ddbbb;white-space:nowrap}
+.frontier-faction[hidden],.frontier-tools button[hidden]{display:none}
 .frontier-faction:nth-child(2){color:#f59c85}
 .frontier-faction:nth-child(3){color:#bdb2ed}
 .frontier-faction:nth-child(4){color:#f3ca79}
@@ -75,6 +77,8 @@ button.skirmish-card:not(:disabled):hover{border-color:var(--team)}
 .skirmish-deck{min-height:86px;gap:15px}
 .skirmish-deck .command-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,1fr)}
 .skirmish-deck .command-actions:has(#skirmish-dash[hidden]){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.skirmish-deck .charge-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+.charge-actions #charge-launch{border-color:#bb9454;background:linear-gradient(105deg,#45351f,#25221b 82%)}
 .skirmish-deck .command-actions:has(.skirmish-medicine:not([hidden])){grid-template-columns:minmax(0,1fr) minmax(0,1.65fr) minmax(0,1fr) minmax(0,1.3fr)}
 .skirmish-shell[data-ai-duel] .skirmish-deck .command-actions,.skirmish-shell[data-ai-duel] .skirmish-control-info>span{display:none}
 .skirmish-shell[data-spectator] .skirmish-deck .command-actions{display:none}

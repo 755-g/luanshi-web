@@ -5,6 +5,10 @@
     ? require('./skirmish-frontier.js') : globalThis.SkirmishFrontier;
   const mountedCombo = typeof module !== 'undefined' && module.exports
     ? require('./skirmish-mounted-combo.js') : globalThis.SkirmishMountedCombo;
+  const chargeDrill = typeof module !== 'undefined' && module.exports
+    ? require('./skirmish-charge-drill.js') : globalThis.SkirmishChargeDrill;
+  const frontierCavalryAI = typeof module !== 'undefined' && module.exports
+    ? require('./skirmish-frontier-cavalry.js') : globalThis.FrontierCavalry;
   const WIDTH = 1440;
   const HEIGHT = 620;
   const FIELD = Object.freeze({ left: 112, right: 1328, top: 322, bottom: 542 });
@@ -23,6 +27,24 @@
     }),
     frontier: frontier.arena,
   });
+  const DUEL_WIDTH = 1840;
+  const DUEL_HEIGHT = 760;
+  const FORD_GROUND_START = 280;
+  const duelFordY = y => FORD_GROUND_START + (y - FORD_GROUND_START) *
+    (DUEL_HEIGHT - FORD_GROUND_START) / (HEIGHT - FORD_GROUND_START);
+  const DUEL_ARENAS = Object.freeze({
+    plain: Object.freeze({
+      ...ARENAS.plain, width: DUEL_WIDTH, height: DUEL_HEIGHT,
+      field: Object.freeze({ ...FIELD, right: DUEL_WIDTH - FIELD.left, bottom: 672 }),
+    }),
+    ford: Object.freeze({
+      ...ARENAS.ford, width: DUEL_WIDTH, height: DUEL_HEIGHT, groundStart: FORD_GROUND_START,
+      field: Object.freeze({
+        outline: Object.freeze(FORD_BANK.map(([x, y]) => Object.freeze([x * DUEL_WIDTH / WIDTH, duelFordY(y)]))),
+        top: duelFordY(ARENAS.ford.field.top), bottom: duelFordY(ARENAS.ford.field.bottom),
+      }),
+    }),
+  });
   const BODY_GAP = 43;
   const DASH_COOLDOWN = 2.7;
   const DASH_TIME = .18;
@@ -39,7 +61,7 @@
   const MOUNT_JUMP_HEIGHT = 64;
   const MOUNT_LANDING_PHASE = .77;
   const CAVALRY_NOSE = 51;
-  const CAVALRY_AI_TURN_RATE = 10.5;
+  const CAVALRY_AI_REVERSE_DELAY = .20;
   const CAVALRY_RETREAT_RANGE = 178;
   const DISMOUNT_STEP = 46;
   const JUMP_TIME = .58;
@@ -103,6 +125,8 @@
   const FRONTIER_ARCHER_SLOTS = new Set([5, 10, 11, 16]);
   const frontierInfantry = [Object.freeze({ ...profiles[0], hp: 255 }), Object.freeze({ ...profiles[1], hp: 330 })];
   const frontierArcher = Object.freeze({ ...archer, hp: 210 });
+  const frontierCavalry = Object.freeze({ ...cavalry, hp: 430 });
+  const CAVALRY_TEST_RIDER_SLOTS = [3, 4];
 
   const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
   const decay = (value, dt) => Math.max(0, value - dt);
@@ -224,15 +248,39 @@
     return unit;
   }
 
-  function musterFrontier(war, spectator) {
+  function frontierRider(index, camp, riderSlot) {
+    const slot = CAVALRY_TEST_RIDER_SLOTS[riderSlot];
+    const unit = frontierSoldier(index, camp, slot, false, frontier.cavalryOpeningOrders[slot]);
+    unit.profile = frontierCavalry;
+    unit.hp = unit.maxHp = frontierCavalry.hp;
+    unit.cavalryRun = frontierCavalryAI.rider(riderSlot ? 1 : -1);
+    return unit;
+  }
+
+  function musterFrontier(war, arena, spectator, cavalryTest) {
     const units = [];
-    for (const camp of ARENAS.frontier.camps) {
+    for (const camp of arena.camps) {
+      let lineSlot = 0;
       for (let slot = 0; slot < frontier.ARMY_SIZE; slot++) {
-        units.push(frontierSoldier(units.length, camp, slot, !spectator && camp.side === 'ally' && slot === 0));
+        const riderSlot = cavalryTest ? CAVALRY_TEST_RIDER_SLOTS.indexOf(slot) : -1;
+        const order = cavalryTest ? frontier.cavalryOpeningOrders[slot] : undefined;
+        const unit = riderSlot >= 0 ? frontierRider(units.length, camp, riderSlot)
+          : frontierSoldier(units.length, camp, slot, !spectator && camp.side === 'ally' && slot === 0, order);
+        if (cavalryTest && (unit.attackingCamp || unit.post === 0)) {
+          if (riderSlot >= 0) {
+            unit.x = arena.field.x - camp.facing * (550 + riderSlot * 82);
+            unit.y = arena.field.y + 245 + unit.cavalryRun.wing * 108;
+          } else {
+            unit.x = arena.field.x - camp.facing * (430 + (lineSlot % 4) * 62);
+            unit.y = arena.field.y + 170 + Math.floor(lineSlot / 4) * 86 + (lineSlot % 2) * 24;
+            lineSlot++;
+          }
+        }
+        units.push(unit);
       }
       if (!spectator && camp.side === 'ally') units.push(frontierSoldier(units.length, camp, 0));
     }
-    for (const camp of ARENAS.frontier.camps) {
+    for (const camp of arena.camps) {
       const gate = makeUnit(units.length, { name: camp.post, hp: frontier.GATE_HP }, camp.side, camp.x, camp.y);
       gate.structure = true;
       if (camp.gate) gate.building = camp.gate;
@@ -240,7 +288,7 @@
       war.armies[camp.side].gate = gate.index;
       units.push(gate);
     }
-    war.gates = ARENAS.frontier.camps.map(({ side }) => units[war.armies[side].gate]);
+    war.gates = arena.camps.map(({ side }) => units[war.armies[side].gate]);
     for (const unit of units) if (!unit.structure) unit.frontierGates = war.gates;
     return units;
   }
@@ -249,9 +297,17 @@
     if (!state.frontier || (state.spectator && !automatic)) return false;
     const amount = frontier.reserveRecruits(state, side, automatic);
     if (!amount) return false;
-    const camp = ARENAS.frontier.camps.find(army => army.side === side);
+    const camp = state.arena.camps.find(army => army.side === side);
     const recruits = frontier.reinforcementPlan(state, camp, amount);
+    const freeWings = state.cavalryTest ? [-1, 1].filter(wing =>
+      !state.units.some(unit => unit.side === side && unit.hp > 0 && unit.cavalryRun?.wing === wing)) : [];
     for (const [index, order] of recruits.entries()) {
+      if (freeWings.length && !order.homeRelief) {
+        const rider = frontierRider(state.units.length, camp, freeWings.shift() < 0 ? 0 : 1);
+        rider.frontierGates = state.frontier.gates;
+        state.units.push(rider);
+        continue;
+      }
       const bow = order.weapon === 'bow';
       const unit = frontierSoldier(state.units.length, camp, order.slot, false, order, bow);
       unit.homeRelief = order.homeRelief;
@@ -284,13 +340,32 @@
   }
 
   function create(options = {}) {
-    const mode = ['dummy', 'duel', 'commander', 'frontier'].includes(options.mode) ? options.mode : 'battle';
-    const arena = mode === 'frontier' ? ARENAS.frontier : options.arena === 'ford' ? ARENAS.ford : ARENAS.plain;
+    const mode = ['dummy', 'duel', 'commander', 'frontier', 'charge'].includes(options.mode) ? options.mode : 'battle';
+    const cavalryTest = mode === 'frontier' && Boolean(options.cavalryTest);
+    const arenas = mode === 'duel' ? DUEL_ARENAS : ARENAS;
+    const drill = mode === 'charge' ? chargeDrill.create(options.formation) : null;
+    const arena = drill ? DUEL_ARENAS.plain
+      : cavalryTest ? frontier.cavalryArena : mode === 'frontier' ? ARENAS.frontier : arenas[options.arena === 'ford' ? 'ford' : 'plain'];
     const war = mode === 'frontier' ? frontier.create(options.random, options) : null;
-    const spectator = Boolean(war && options.spectator);
+    const spectator = Boolean(war && (options.spectator || cavalryTest));
     let units;
-    if (mode === 'frontier') {
-      units = musterFrontier(war, spectator);
+    if (drill) {
+      const defender = drill.formation === 'shield' ? profiles[1] : profiles[0];
+      units = drill.deployment.map(({ role, x, y }, index) => {
+        const unit = makeUnit(index, role === 'rider' ? cavalry : role === 'infantry' ? profiles[0] : defender,
+          role === 'defender' ? 'enemy' : 'ally', x, y);
+        if (role === 'defender') {
+          unit.hp = unit.maxHp = 250;
+          if (drill.formation === 'shield') unit.guard = 1;
+        }
+        return unit;
+      });
+    } else if (mode === 'frontier') {
+      units = musterFrontier(war, arena, spectator, cavalryTest);
+      if (cavalryTest) {
+        const activePosts = new Set([0, ...arena.camps.flatMap(camp => [camp.supplyPost, camp.forwardPost])]);
+        for (const [index, point] of war.points.entries()) if (!activePosts.has(index)) point.inactive = true;
+      }
     } else if (mode === 'battle') {
       const half = WIDTH / 2;
       const line = arena === ARENAS.ford
@@ -312,9 +387,10 @@
         : options.player === 'commander' ? commander : options.player === 'shield' ? profiles[1] : profiles[0];
       const opponentProfile = !duel ? dummyProfile
         : Object.hasOwn(duelProfiles, options.opponent) ? duelProfiles[options.opponent] : profiles[1];
+      const center = (arena.width ?? WIDTH) / 2;
       units = [
-        makeUnit(0, playerProfile, 'ally', mode === 'dummy' ? 590 : 390, 420),
-        makeUnit(1, opponentProfile, 'enemy', mode === 'dummy' ? 810 : 1050, 420)
+        makeUnit(0, playerProfile, 'ally', duel ? center - 330 : 590, duel ? 455 : 420),
+        makeUnit(1, opponentProfile, 'enemy', duel ? center + 330 : 810, duel ? 455 : 420)
       ];
       if (mode === 'dummy') units[1].dummy = true;
     }
@@ -323,7 +399,7 @@
       unit.field = arena.field;
       Object.assign(unit, groundPoint(unit.field, unit.x, unit.y));
     }
-    return { mode, arena, frontier: war, spectator,
+    return { mode, arena, frontier: war, spectator, ...(cavalryTest ? { cavalryTest } : {}), ...(drill ? { drill } : {}),
       ...(mode === 'duel' || war ? { arrows: [] } : {}), ...(mode === 'duel' ? { aiDuel: false } : {}),
       phase: 'ready', winner: null, time: 0, selected: spectator ? null : 0, units, effects: [], cueId: 0, impactId: 0, buffered: null };
   }
@@ -471,7 +547,7 @@
 
   function select(state, index) {
     const unit = state.units[index];
-    if (state.aiDuel || state.spectator || !unit || unit.side !== 'ally' || unit.structure || unit.hp <= 0 ||
+    if (state.drill || state.aiDuel || state.spectator || !unit || unit.side !== 'ally' || unit.structure || unit.hp <= 0 ||
         (state.phase !== 'ready' && state.phase !== 'fighting')) return false;
     if (index !== state.selected) {
       clearInput(state);
@@ -608,7 +684,7 @@
         weapon: profile.weapon, shape: skill, x, y, dx, dy, life: .15, duration: .15 });
       return true;
     }
-    if (mounted && profile !== cavalry) turnAttack(unit, input?.x);
+    if (mounted && profile.role !== 'cavalry') turnAttack(unit, input?.x);
     const attacks = attackList(unit, mounted);
     const attackStage = kind === 'attack' && !aerial ? unit.combo?.stage ?? 1 : 0;
     const chain = unit.combo && attackStage > 1 ? clamp(unit.combo.left / COMBO_WINDOW, 0, 1) : 0;
@@ -639,8 +715,8 @@
         : actionProfile.cooldown ?? (mounted && attackStage ? windup + recovery : profile.interval * ACTION_DURATION_SCALE);
     }
     if (actionProfile.guard) unit.guard = actionProfile.guard;
-    const dx = profile === cavalry ? unit.dx : unit.facing;
-    const dy = profile === cavalry ? unit.dy : 0;
+    const dx = profile.role === 'cavalry' ? unit.dx : unit.facing;
+    const dy = profile.role === 'cavalry' ? unit.dy : 0;
     unit.action = { kind, attackStage, x: unit.x, y: unit.y, dx, dy,
       windup, left: windup, recovery, hit: false, chain,
       ...(mounted ? { mounted } : {}), ...(aerial ? { aerial, jumpProgress, diveHeight, diveRise } : {}) };
@@ -662,7 +738,7 @@
   }
 
   function act(state, kind, input) {
-    if (state.aiDuel || !['attack', 'skill', 'dash', 'jump'].includes(kind)) return false;
+    if (state.drill || state.aiDuel || !['attack', 'skill', 'dash', 'jump'].includes(kind)) return false;
     const unit = player(state);
     if (!unit) return false;
     const mounted = isMounted(state, unit);
@@ -1080,14 +1156,16 @@
     unit.moving = true;
   }
 
+  function mountedHorizontalInput(unit, x) {
+    if (!x || Math.sign(x) === unit.facing) return x;
+    if (unit.action?.mounted) return 0;
+    if (unit.combo?.mounted) unit.combo = null;
+    return x;
+  }
+
   function ride(unit, input, dt) {
     if (unit.hp <= 0 || unit.stagger > 0) return;
-    let x = input.x || 0;
-    if (x && Math.sign(x) !== unit.facing) {
-      if (unit.action?.mounted) x = 0;
-      else if (unit.combo?.mounted) unit.combo = null;
-    }
-    walk(unit, x, input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt);
+    walk(unit, mountedHorizontalInput(unit, input.x || 0), input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt);
   }
 
   function gallop(unit, speed, dt) {
@@ -1103,32 +1181,21 @@
     return (next.x - unit.x) * dx + (next.y - unit.y) * dy;
   }
 
-  function steerCavalry(unit, x, y, dt) {
-    if (!x && !y) return;
-    const { dx, dy } = unit;
-    const across = dx * y - dy * x;
-    const ahead = dx * x + dy * y;
-    let angle = Math.atan2(across, ahead);
-    if (ahead < 0 && Math.abs(across) < 1e-6) {
-      // A full reversal can start either way. Take the side with room for the arc.
-      const left = ridingRoom(unit, -dy, dx, 45);
-      const right = ridingRoom(unit, dy, -dx, 45);
-      angle = left >= right ? Math.PI : -Math.PI;
-    }
-    const maxTurn = CAVALRY_AI_TURN_RATE * dt;
-    const turn = clamp(angle, -maxTurn, maxTurn);
-    const cos = Math.cos(turn);
-    const sin = Math.sin(turn);
-    face(unit, dx * cos - dy * sin, dy * cos + dx * sin);
+  function faceAiCavalry(state, unit, x, y, forced = false) {
+    const length = Math.hypot(x, y);
+    const reversing = Math.abs(x) > length * .1 && Math.sign(x) !== unit.facing;
+    if (reversing && !forced && state.time < (unit.cavalryTurnUntil ?? 0)) return false;
+    face(unit, x, y);
+    if (reversing) unit.cavalryTurnUntil = state.time + CAVALRY_AI_REVERSE_DELAY;
+    return true;
   }
 
-  function turnAtBoundary(unit, lookahead, dt) {
-    if (!unit.turningInward && ridingRoom(unit, unit.dx, unit.dy, lookahead) >= lookahead * .9) return false;
+  function turnAtBoundary(state, unit, lookahead) {
+    if (ridingRoom(unit, unit.dx, unit.dy, lookahead) >= lookahead * .9) return false;
     const { left, right } = fieldSpan(unit.field, unit.y);
     const x = (left + right) / 2 - unit.x;
     const y = (unit.field.top + unit.field.bottom) / 2 - unit.y;
-    steerCavalry(unit, x, y, dt);
-    unit.turningInward = unit.dx * x + unit.dy * y < Math.hypot(x, y) * .98;
+    faceAiCavalry(state, unit, x, y, true);
     unit.chargeTargetPosition = null;
     return true;
   }
@@ -1159,7 +1226,7 @@
   }
 
   function steerAiCavalry(state, unit, target, positions, dt) {
-    if (turnAtBoundary(unit, 34, dt)) return;
+    if (turnAtBoundary(state, unit, 34)) return;
     if (!target) return;
     const point = positions[target.index];
     const previous = unit.chargeTargetPosition ?? point;
@@ -1174,30 +1241,28 @@
       if (!unit.cavalryRetreat || distance(unit, unit.cavalryRetreat) < 45) {
         unit.cavalryRetreat = cavalryRetreatPoint(unit, point);
       }
-      steerCavalry(unit, unit.cavalryRetreat.x - unit.x, unit.cavalryRetreat.y - unit.y, dt);
+      faceAiCavalry(state, unit, unit.cavalryRetreat.x - unit.x, unit.cavalryRetreat.y - unit.y);
       return;
     }
     if (ready && range >= 121 && range <= 230 && target.guard < .365) {
       const lead = .19 / dt;
       const aim = nextGroundPoint(target, point.x + (point.x - previous.x) * lead, point.y + (point.y - previous.y) * lead);
       const heading = { x: aim.x - unit.x, y: aim.y - unit.y };
-      // Finish the reversal on the run before committing to a charge.
-      if (unit.dx * heading.x + unit.dy * heading.y < -.04 * Math.hypot(heading.x, heading.y)) {
-        steerCavalry(unit, heading.x, heading.y, dt);
-      } else if (startAction(state, unit, 'skill')) {
-        unit.action.chargeHeading = heading;
+      const reversing = unit.dx * heading.x + unit.dy * heading.y < -.04 * Math.hypot(heading.x, heading.y);
+      if (faceAiCavalry(state, unit, heading.x, heading.y) && !reversing) {
+        startAction(state, unit, 'skill');
       }
     } else if (ready && range > 230) {
-      steerCavalry(unit, x, y, dt);
+      faceAiCavalry(state, unit, x, y);
     } else {
       const turn = unit.side === 'ally' ? 1 : -1;
       const inward = ready ? -1.45 : 1;
       const offset = ready ? 1 : .13;
-      steerCavalry(unit, x * inward - y * turn * offset, y * inward + x * turn * offset, dt);
+      faceAiCavalry(state, unit, x * inward - y * turn * offset, y * inward + x * turn * offset);
     }
   }
 
-  function passOpponent(unit, point, distance, dt) {
+  function passOpponent(state, unit, point, distance) {
     const x = point.x - unit.x;
     const y = point.y - unit.y;
     const ahead = x * unit.dx + y * unit.dy;
@@ -1228,7 +1293,7 @@
     const oldY = unit.y;
     move(unit, tx - oldX, ty - oldY);
     unit.moving = Math.hypot(unit.x - oldX, unit.y - oldY) > .001;
-    if (unit.moving) steerCavalry(unit, unit.x - oldX, unit.y - oldY, dt);
+    if (unit.moving && !unit.action?.mounted) faceAiCavalry(state, unit, unit.x - oldX, unit.y - oldY);
     return unit.moving;
   }
 
@@ -1237,7 +1302,7 @@
     const speed = unit.profile.speed * MOUNT_SPEED_SCALE * (input ? 1 : .86);
     if (!unit.action?.charge) {
       if (input) {
-        const x = input.x || 0;
+        const x = mountedHorizontalInput(unit, input.x || 0);
         const y = input.y || 0;
         const length = Math.hypot(x, y);
         if (length) {
@@ -1248,8 +1313,8 @@
         if (input.attack && !unit.action) startAction(state, unit, 'attack');
       } else {
         const target = nearest(state, unit, positions);
-        if (target && target.guard <= 0 && passOpponent(unit, positions[target.index], speed * dt, dt)) return;
-        steerAiCavalry(state, unit, target, positions, dt);
+        if (target && target.guard <= 0 && passOpponent(state, unit, positions[target.index], speed * dt)) return;
+        if (!unit.action) steerAiCavalry(state, unit, target, positions, dt);
         if (target && !unit.action && unit.attackCooldown === 0 &&
             unit.skillCooldown > 1.9 && unit.skillCooldown <= 2.6) {
           const { windup, shape } = unit.profile.attacks[0];
@@ -1271,11 +1336,6 @@
       const rush = Math.min(dt - warmup, Math.min(action.rush, action.left));
       action.sweep = null;
       action.left -= dt;
-      if (warmup && action.chargeHeading) {
-        steerCavalry(unit, action.chargeHeading.x, action.chargeHeading.y, warmup);
-        action.dx = unit.dx;
-        action.dy = unit.dy;
-      }
       if (warmup && !gallop(unit, speed, warmup)) {
         action.left = 0;
         if (input) face(unit, -unit.dx, -unit.dy);
@@ -1291,7 +1351,7 @@
       }
       return;
     }
-    if (!gallop(unit, speed, dt) && input) {
+    if (!gallop(unit, speed, dt) && input && !action?.mounted) {
       face(unit, -unit.dx, -unit.dy);
       if (!unit.moving) gallop(unit, speed, dt);
     }
@@ -1323,7 +1383,9 @@
   function decide(state, unit, input, dt, positions, activeUnits = state.units) {
     if (unit.captureSalute && (unit.action || unit.reaction || unit.stagger > 0 || unit.guard > 0 || unit.dash > 0 ||
         state.time >= unit.captureSalute.until || unit === player(state))) unit.captureSalute = null;
-    if (unit.profile === cavalry || unit.dummy || unit.structure || unit.hp <= 0 || unit.action || unit.stagger > 0) return;
+    if (unit.profile.role === 'cavalry' || unit.dummy || unit.structure || unit.hp <= 0) return;
+    if (state.cavalryTest && frontierCavalryAI.brace(state, unit, dt)) return;
+    if (unit.action || unit.stagger > 0) return;
     if (unit.dash > 0) {
       const duration = Math.min(dt, unit.dash);
       move(unit, unit.dx * DASH_SPEED * duration, unit.dy * DASH_SPEED * duration);
@@ -1444,7 +1506,7 @@
       if (a.hp <= 0 || a.structure) continue;
       for (let second = first + 1; second < units.length; second++) {
         const b = units[second];
-        if (b.hp <= 0 || b.structure) continue;
+        if (b.hp <= 0 || b.structure || a.cavalryRun?.stage === 'charge' || b.cavalryRun?.stage === 'charge') continue;
         const x = b.x - a.x;
         if (x >= BODY_GAP || x <= -BODY_GAP) continue;
         const y = b.y - a.y;
@@ -1464,6 +1526,10 @@
     if (state.phase !== 'fighting') return;
     dt = clamp(dt, 0, .05);
     if (!dt) return;
+    if (state.drill) {
+      stepChargeDrill(state, dt, input);
+      return;
+    }
     const controlled = player(state);
     if (state.aiDuel || !controlled) input = { auto: true };
     state.time += dt;
@@ -1485,6 +1551,7 @@
     for (const { unit, time } of riders) {
       rideCavalry(state, unit, unit === controlled && !input.auto ? input : null, time, riderPositions);
     }
+    if (state.cavalryTest) stepFrontierCavalry(state, dt);
     if (flourishHeld) setFlourish(state, true);
     resolveReadyActions(state, dt, riderPositions);
     const allies = count(state, 'ally');
@@ -1528,9 +1595,76 @@
     if (state.frontier) stepMedicine(state, player(state), dt, input.auto);
   }
 
+  function stepFrontierCavalry(state, dt) {
+    const ops = {
+      move, face, objective: frontier.objective,
+      clear(rider, from, to) {
+        return distance(frontier.travel(from, to.x, to.y, false, rider), to) < 1e-6;
+      },
+      thrust(rider, foes) {
+        if (rider.action || rider.attackCooldown > 0) return;
+        const shape = rider.profile.attacks[0].shape;
+        const enemy = foes.find(target => contains(shape, rider, target.x - rider.x, target.y - rider.y) &&
+          frontier.canFight(rider, target));
+        if (enemy && startAction(state, rider, 'attack')) rider.action.fixedThrustDirection = true;
+      },
+      impact(rider, defender, outcome, dx, dy) {
+        const side = Math.sign((defender.x - rider.x) * -dy + (defender.y - rider.y) * dx) || rider.cavalryRun.lane;
+        cavalryImpact(state, rider, defender, outcome, dx, dy, { x: -dy * side, y: dx * side });
+      },
+    };
+    for (const rider of state.units) if (rider.cavalryRun) frontierCavalryAI.step(state, rider, dt, ops);
+  }
+
+  function stepChargeDrill(state, dt, input) {
+    state.time += dt;
+    for (const effect of state.effects) effect.life -= dt;
+    state.effects = state.effects.filter(effect => effect.life > 0);
+    for (const unit of state.units) {
+      unit.moving = false;
+      if (unit.hp > 0) tick(unit, dt, 0);
+    }
+    chargeDrill.step(state, dt, input, {
+      move, face,
+      impact(rider, defender, outcome, { dx, dy }) {
+        const side = Math.sign(defender.y - chargeDrill.CENTER_Y) || 1;
+        cavalryImpact(state, rider, defender, outcome, dx, dy, { x: 0, y: side });
+      },
+    });
+  }
+
+  function cavalryImpact(state, rider, defender, outcome, dx, dy, away) {
+    const stopped = outcome === 'braced';
+    const launched = outcome === 'broken';
+    const guarded = outcome === 'shielded';
+    const source = stopped ? defender : rider;
+    const target = stopped ? rider : defender;
+    const drill = Boolean(state.drill);
+    if (launched) {
+      if (drill) target.drillDisplaced = true;
+      target.brace = target.guard = 0;
+    }
+    const contactX = stopped ? -dx : launched ? dx * .74 + away.x * .9 : dx;
+    const contactY = stopped ? -dy : launched ? dy * (drill ? .4 : .74) + away.y * .9 : dy;
+    const damage = stopped ? (drill ? Math.min(92, target.hp - 1) : 86)
+      : launched ? (drill ? 128 : 95) : guarded ? 56 : 26;
+    const amount = hit(state, target, { x: target.x, y: target.y, dx: contactX, dy: contactY,
+      damage, knock: stopped ? 510 : launched ? 680 : guarded ? 0 : 135, guarded,
+      stagger: launched ? .63 : stopped ? .47 : 0,
+      reaction: guarded ? 'guard' : launched || stopped ? 'stagger' : 'recoil' });
+    const lift = launched ? 57 : 0;
+    if (launched && target.reaction) Object.assign(target.reaction, { lift, flight: .54, tumble: true });
+    const duration = .68;
+    state.effects.push({ type: 'impact', id: ++state.impactId, source: source.index,
+      kind: 'skill', weapon: source.profile.weapon, shape: { type: 'charge', lift },
+      x: target.x, y: target.y, dx: contactX, dy: contactY, life: duration, duration, hits: amount > 0 ? 1 : 0,
+      ...(drill ? { drillOutcome: outcome } : { cavalryOutcome: outcome }),
+      contacts: [{ target: target.index, x: target.x, y: target.y, amount, guarded, dx: contactX, dy: contactY }] });
+  }
+
   const api = { WIDTH, HEIGHT, FIELD, DASH_COOLDOWN, create, begin, select, player, count, area, airHeight, jumpHeight,
     BANDAGE_TIME, CAMP_TREATMENT_DELAY, canBandage, bandage, act, turn, setFlourish, clearInput,
-    reinforce, isMounted, canMount, toggleMount, step };
+    reinforce, isMounted, canMount, toggleMount, drillOrder: chargeDrill.order, step };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.CommanderSkirmish = api;
 })();
