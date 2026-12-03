@@ -74,6 +74,7 @@
     fourth: ['#684417', '#b68a3d', '金'],
   };
   const COMMANDER_SCALE = 1.42;
+  const CAVALRY_MAP_DRAW_INTERVAL = 1000 / 60;
   const TRAINING_CONTROLS = 'WASD 或方向键移动，J 普攻，K 技能，左 Shift 闪避';
   const CAVALRY_CONTROLS = '骑兵持续奔跑，WASD 或方向键转向，J 骑枪轻刺，K 纵马冲锋，空格骑马跳跃';
   const COMMANDER_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 卷阵五枪，空中 J 下劈，K 横扫千军，长按 L 摇枪花，左 Shift 闪避';
@@ -128,12 +129,11 @@
   // Start each recording just before the blade accelerates through the shoulder and waist turns.
   const flourishSwings = [[.28, flourishSounds.shoulder], [1.34, flourishSounds.waist]];
   const launchedSpears = new Set();
-  const cavalryRig = globalThis.SkirmishCavalry;
-  if (drillMode || cavalryTest) cavalryRig.load();
+  const cavalrySprites = globalThis.SkirmishCavalry;
+  if (drillMode || frontierMode || trainingMode === 'duel') cavalrySprites.load();
   if (trainingMode === 'dummy') playerChoice.add(new Option('白袍小将', 'commander'));
   if (trainingMode === 'duel' || frontierMode) archer.load();
   if (trainingMode === 'duel') {
-    cavalryRig.load();
     for (const choice of [playerChoice, opponentChoice]) {
       choice.add(new Option('弓兵', 'bow'));
       choice.add(new Option('骑兵', 'cavalry'));
@@ -268,6 +268,7 @@
   let spriteScale = 1;
   let pixelRatio = 1;
   let previousTime = performance.now();
+  let nextCavalryMapDraw = 0;
   let lastHUD = '';
   let lastCue = 0;
   let lastImpact = 0;
@@ -1493,7 +1494,22 @@
     const y = unit.y * sy - (mounted ? 0 : lift) * spriteScale;
     const action = unit.action;
     const axis = cavalry ? unit.facing : action?.facing ?? action?.dx ?? unit.facing;
-    if (unit.profile.role === 'commander' || cavalry) {
+    if (cavalry) {
+      const scale = spriteScale * COMMANDER_SCALE;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.scale(scale, scale);
+      let labelHeight = 148;
+      if (unit.hp > 0) {
+        labelHeight = cavalrySprites.draw(ctx, unit, { xScale: sx / scale, yScale: sy / scale, showContact: opacity === 1 });
+      } else {
+        ctx.scale(unit.facing, 1);
+        globalThis.SkirmishHorse.draw(ctx);
+      }
+      ctx.restore();
+      return labelHeight * COMMANDER_SCALE;
+    }
+    if (unit.profile.role === 'commander') {
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
       ctx.translate(x, y);
@@ -1504,31 +1520,20 @@
       const energy = unit.jump?.moveX || unit.jump?.moveY ? 1 : .72;
       const arch = jumpProgress == null ? 0 : Math.sin(Math.PI * jumpProgress);
       const lean = .52 * arch * (1 + .45 * Math.cos(Math.PI * jumpProgress)) * energy;
-      const locomotion = reducedMotion ? null : unit.horseLocomotion;
       const horse = globalThis.SkirmishHorse;
-      const stop = unit.cavalryRun?.reinStop;
-      const rear = !reducedMotion && unit.hp > 0 && stop ? horse.reinPose(stop.progress) : null;
-      const horseGait = mounted && !reducedMotion ? (locomotion?.motion ?? unit.gait ?? 0) * (1 - blend) * (1 - (rear?.amount || 0)) : 0;
+      const horseGait = mounted && !reducedMotion ? (unit.gait ?? 0) * (1 - blend) : 0;
       let horseOffset = 0;
       if (mounted) {
-        const holdingReins = cavalry || (!action?.mounted && !unit.combo?.mounted);
-        const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height }
-          : lift ? { height: lift / COMMANDER_SCALE } : null;
-        horseOffset = horse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump, locomotion, rear);
-        ctx.translate(rear?.shift || 0, horseOffset);
+        const holdingReins = !action?.mounted && !unit.combo?.mounted;
+        const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height } : null;
+        horseOffset = horse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump);
+        ctx.translate(0, horseOffset);
       } else {
         ellipse(ctx, 0, 3, 30, 8, '#170e0ca8');
       }
       let pose = action?.hit && finishTime > 0
         ? { ...unit, action: { ...action, left: Math.max(0, action.left - finishTime) } }
         : unit;
-      if (cavalry) {
-        const targetMounted = trainingMode === 'duel' && rules.isMounted(battle, battle.units[1 - unit.index]);
-        const effort = (locomotion?.effort ?? horseGait) * (1 - (rear?.amount || 0));
-        const riderHeight = unit.hp > 0 ? cavalryRig.draw(ctx, pose, effort, lean + (rear?.lean || 0), targetMounted) : 148;
-        ctx.restore();
-        return (riderHeight - horseOffset) * COMMANDER_SCALE;
-      }
       let air = 0;
       if (unit.hp > 0) {
         if (unit.flourish && !reducedMotion) {
@@ -2519,17 +2524,6 @@
       if (action?.charge) {
         if (action.left > action.rush) {
           drawWarning(unit, rules.area(unit), 1 - (action.left - action.rush) / action.windup);
-        } else if (!reducedMotion) {
-          ctx.save();
-          ctx.translate(unit.x * sx, unit.y * sy);
-          ctx.rotate(Math.atan2(action.dy * sy, action.dx * sx));
-          for (let i = 0; i < 4; i++) {
-            const trail = ((unit.horseCycle || 0) + i * .25) % 1;
-            ctx.globalAlpha = (1 - trail) * .48;
-            ellipse(ctx, -30 - trail * 115, (i % 2 ? 1 : -1) * (5 + trail * 13),
-              9 + trail * 20, 4 + trail * 3, '#c9a578');
-          }
-          ctx.restore();
         }
       } else if (action?.kind === 'skill' && !action.hit) {
         drawWarning(unit, rules.area(unit), Math.max(0, Math.min(1, 1 - action.left / action.windup)));
@@ -2608,7 +2602,8 @@
       if (unit === active || unit.hp <= 0 || unit.structure) continue;
       if (drillMode && unit.index !== 6) continue;
       if (unit.cavalryRun) {
-        const label = `${unit.side === 'ally' ? '青' : '赤'}骑 · ${cavalryStage(unit.cavalryRun)}`;
+        const armyName = battle.arena.camps.find(camp => camp.side === unit.side).name;
+        const label = `${armyName[0]}骑 · ${cavalryStage(unit.cavalryRun)}`;
         const x = unit.x * sx;
         const y = unit.y * sy - (labelHeights[unit.index] || 140) * spriteScale;
         const color = sides[unit.side].color;
@@ -2641,7 +2636,7 @@
       ctx.fillText(amount, x, y);
     }
     ctx.globalAlpha = 1;
-    if (cavalryTest) for (const effect of battle.effects) {
+    if (frontierMode) for (const effect of battle.effects) {
       if (!effect.cavalryOutcome || !onCamera(effect, 120)) continue;
       const labels = { broken: '冲散', braced: '架枪截停', shielded: '盾阵减速', short: '助跑受阻' };
       drawMapLabel(labels[effect.cavalryOutcome], effect.x * sx, effect.y * sy - 52, '#f9dfa6');
@@ -2820,7 +2815,7 @@
       ? { victory: '挑战获胜', defeat: '对手获胜', draw: '平局' }
       : { victory: '青玉军获胜', defeat: '赤旗军获胜', draw: '平局' })[battle.phase];
     clock.textContent = battle.phase === 'ready' ? '列阵待发' : `${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}`;
-    const observing = aiDuel || (frontierMode && armyCounts[0] === 0 && !fighter?.hp);
+    const observing = aiDuel || (frontierMode && !fighter?.hp);
     if (trainingMode === 'duel') {
       gameShell.toggleAttribute('data-ai-duel', aiDuel);
       byId('skirmish-ally-name').textContent = aiDuel ? '青方' : '我方';
@@ -3541,7 +3536,7 @@
     frontierRecruit.setAttribute('aria-label', '每名士兵花费 4 军粮，每批最多 3 人');
     byId('skirmish-mode').textContent = mode;
     byId('skirmish-title').textContent = battle.arena.name;
-    byId('skirmish-description').textContent = '夺据点、攻主寨。西南营寨门外备有坐骑，靠近后按 E 上马。';
+    byId('skirmish-description').textContent = '每军配两名骑兵。夺据点、攻主寨。西南营寨门外备有坐骑，靠近后按 E 上马。';
     byId('skirmish-start').firstChild.textContent = '出关迎战 ';
     byId('skirmish-retry').firstChild.textContent = '再战雁回关 ';
     arenaChoice.closest('.training-loadout').hidden = true;
@@ -3558,7 +3553,7 @@
     selected.textContent = '观察者';
     byId('skirmish-move-label').textContent = '快速移动镜头';
     byId('frontier-spectator-hint').hidden = false;
-    byId('skirmish-description').textContent = '四军自动交战。按住鼠标左键拖动战场，或点击地图跳转。';
+    byId('skirmish-description').textContent = '四军自动交战，每军配两名骑兵。按住鼠标左键拖动战场，或点击地图跳转。';
     byId('skirmish-start').firstChild.textContent = '开始观战 ';
     byId('skirmish-retry').firstChild.textContent = '再观一局 ';
     canvas.setAttribute('aria-label', '四军争关观察者，鼠标左键拖动战场，WASD 或方向键快速移动镜头，点击小地图跳转，M 打开全图');
@@ -3708,7 +3703,7 @@
     const dt = Math.min(.05, Math.max(0, (now - previousTime) / 1000));
     previousTime = now;
     if (showOverview) {
-      draw();
+      drawFrame(now);
       requestAnimationFrame(frame);
       return;
     }
@@ -3724,10 +3719,11 @@
     const previousFlourishPhase = hero?.flourish?.phase ?? 0;
     const oldX = hero?.x;
     const oldY = hero?.y;
-    const riders = reducedMotion ? [] : trainingMode === 'duel' || drillMode || cavalryTest
-      ? battle.units.filter(unit => rules.isMounted(battle, unit)) : hero && rules.isMounted(battle, hero) ? [hero] : [];
+    const riders = battle.units.filter(unit => unit.profile.role === 'cavalry' && unit.hp > 0);
+    if (!reducedMotion && hero && rules.isMounted(battle, hero)) riders.push(hero);
     const ridingPositions = riders.map(unit => ({ unit, x: unit.x, y: unit.y }));
     const simulationTime = (dt - frozen) * playbackRate;
+    let advancedTime = 0;
     if (playing && simulationTime > 0) {
       const input = inputDirection();
       // Keep fast playback within the rules engine's per-step time limit.
@@ -3735,18 +3731,27 @@
       const stepTime = simulationTime / steps;
       for (let step = 0; step < steps && battle.phase === 'fighting'; step++) {
         rules.step(battle, stepTime, input);
+        advancedTime += stepTime;
       }
     }
+    if (battle.phase !== 'fighting' && battle.phase !== 'ready') {
+      finishTime += commanderMode ? (playing ? 0 : dt - frozen) : dt;
+    }
     for (const { unit, x, y } of ridingPositions) {
-      const travel = unit.moving ? Math.hypot(unit.x - x, unit.y - y) : 0;
-      const horse = globalThis.SkirmishHorse;
-      if (unit.cavalryRun && simulationTime > 0) {
-        const targetSpeed = unit.hp > 0 && travel > .001 ? unit.cavalryRun.speed : 0;
-        unit.horseSpeed = (unit.horseSpeed || 0) + (targetSpeed - (unit.horseSpeed || 0)) * (1 - Math.exp(-17 * simulationTime));
-        unit.horseLocomotion = horse.locomotionAt(unit.horseSpeed);
+      const moved = playing && unit.moving;
+      const dx = moved ? unit.x - x : 0;
+      const dy = moved ? unit.y - y : 0;
+      if (unit.profile.role === 'cavalry') {
+        const scale = spriteScale * COMMANDER_SCALE;
+        cavalrySprites.advance(unit, dx, dy, playing ? advancedTime : battle.phase === 'ready' ? 0 : simulationTime, {
+          xScale: sx / scale, yScale: sy / scale, reactionScale: 1 / COMMANDER_SCALE, reducedMotion, finishTime,
+          grounded: !unit.jump?.mounted && rules.airHeight(unit.reaction) < 1,
+          targetMounted: trainingMode === 'duel' && rules.isMounted(battle, battle.units[1 - unit.index]),
+        });
+        continue;
       }
-      const stride = unit.horseLocomotion?.strideLength ?? horse.strideLength;
-      if (travel > .001) unit.horseCycle = ((unit.horseCycle || 0) + travel / stride) % 1;
+      const travel = Math.hypot(dx, dy);
+      if (travel > .001) unit.horseCycle = ((unit.horseCycle || 0) + travel / globalThis.SkirmishHorse.strideLength) % 1;
       const gait = travel > .001 ? 1 : 0;
       unit.gait = (unit.gait || 0) + (gait - (unit.gait || 0)) * Math.min(1, dt * 14);
     }
@@ -3771,16 +3776,22 @@
     }
     updateCamera(dt);
     if (playing && battle.phase !== 'fighting') clearControls();
-    if (battle.phase !== 'fighting' && battle.phase !== 'ready') {
-      finishTime += commanderMode ? (playing ? 0 : dt - frozen) : dt;
-    }
     consumeFeedback(controlledAtImpact);
     if (drillMode) playDrillHoofbeats();
     playSpearLaunches();
     playFlourishSwings(hero, previousFlourishPhase);
     syncHUD();
-    draw();
+    drawFrame(now);
     requestAnimationFrame(frame);
+  }
+
+  function drawFrame(now) {
+    // Leave time for animation updates when the large map runs on a high-refresh display.
+    if (cavalryTest) {
+      if (now < nextCavalryMapDraw) return;
+      nextCavalryMapDraw = Math.max(now, nextCavalryMapDraw + CAVALRY_MAP_DRAW_INTERVAL);
+    }
+    draw();
   }
 
   setupTraining();

@@ -1842,6 +1842,7 @@
     const wasPassStarted = war.passBattleStarted;
     if (!war.passBattleStarted) {
       for (const unit of alive) {
+        if (unit.cavalryRun && !state.cavalryTest) continue;
         if ((unit.post === 0 || unit.attackingCamp) && unit.x >= west.x && unit.x <= east.x &&
             Math.abs(unit.y - CENTER.y) <= PASS_LANE_OFFSET + 90) passArrivals.add(unit.side);
       }

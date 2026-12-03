@@ -3,6 +3,7 @@
 
   const GALLOP = 258;
   const TURN_WALK = 94;
+  const ROAM_SPEED_SCALE = 1.08;
   const ACCELERATION = 350;
   const BRAKING = 470;
   const REIN_BRAKING = 3300;
@@ -99,7 +100,8 @@
     const corner = running ? clamp((Math.abs(turn) - .25) / 1.44, 0, 1) : clamp((Math.abs(turn) - .23) / .94, 0, 1);
     const depth = running ? 1 : clamp((Math.abs(Math.sin(aim)) - .16) / .26, 0, 1);
     const minPace = running ? 176 : TURN_WALK;
-    const targetSpeed = minPace + ((running ? 288 : GALLOP) - minPace) * Math.min(1 - corner, depth);
+    const targetSpeed = (minPace + ((running ? 288 : GALLOP) - minPace) * Math.min(1 - corner, depth)) *
+      (running ? 1 : ROAM_SPEED_SCALE);
     const speed = run.speed + clamp(targetSpeed - run.speed, -BRAKING * dt, ACCELERATION * dt);
     const turnRate = 4.9 - 2.45 * clamp((speed - TURN_WALK) / (GALLOP - TURN_WALK), 0, 1);
     run.heading = heading + clamp(turn, -turnRate * dt, turnRate * dt);
@@ -190,12 +192,12 @@
     unit.moving = traveled > .04;
   }
 
-  function brace(state, unit, dt) {
+  function brace(state, unit, dt, chargingRiders = state.units) {
     if (unit.profile.weapon !== 'spear' || unit.cavalryRun || unit.action || unit.stagger > 0 || unit.dash > 0) {
       unit.brace = 0;
       return false;
     }
-    const threat = state.units.find(rider => rider.side !== unit.side && living(rider) && rider.cavalryRun?.stage === 'charge' &&
+    const threat = chargingRiders.find(rider => rider.side !== unit.side && living(rider) && rider.cavalryRun?.stage === 'charge' &&
       Math.abs(rider.dx) > .56 && distance(rider, unit) < 485 &&
       (unit.x - rider.x) * rider.dx + (unit.y - rider.y) * rider.dy > 55 &&
       Math.abs((unit.x - rider.x) * rider.dy - (unit.y - rider.y) * rider.dx) < 67);
@@ -212,6 +214,21 @@
     return false;
   }
 
+  function followObjective(state, unit, dt, ops) {
+    const run = unit.cavalryRun;
+    const onCampaign = state.frontier && !state.cavalryTest;
+    const goal = ops.objective(state, unit);
+    const gap = distance(unit, goal);
+    run.stage = 'roam';
+    if (onCampaign && gap <= 23) {
+      run.speed = 0;
+      return;
+    }
+    const heading = run.heading ?? Math.atan2(unit.dy, unit.dx);
+    const aim = gap > 40 || onCampaign ? Math.atan2(goal.y - unit.y, goal.x - unit.x) : heading + run.wing * .85;
+    steer(unit, aim, dt, ops, onCampaign && gap > 185);
+  }
+
   function step(state, unit, dt, ops) {
     const run = unit.cavalryRun;
     const now = state.time;
@@ -224,6 +241,10 @@
     }
     if (run.reinStop) {
       stepReinStop(unit, dt, ops.move);
+      return;
+    }
+    if (state.frontier && !state.cavalryTest && !state.frontier.passBattleStarted && !unit.homeRelief && run.stage !== 'charge') {
+      followObjective(state, unit, dt, ops);
       return;
     }
     const foes = state.units.filter(other => living(other) && other.side !== unit.side);
@@ -246,10 +267,8 @@
     const heading = run.heading ?? Math.atan2(unit.dy, unit.dx);
     const target = state.units[run.target];
     if (!target || !living(target)) {
-      run.stage = 'roam';
-      const goal = ops.objective(state, unit);
-      const aim = distance(unit, goal) > 40 ? Math.atan2(goal.y - unit.y, goal.x - unit.x) : heading + run.wing * .85;
-      steer(unit, aim, dt, ops, false);
+      if (ops.siege?.(unit)) run.stage = 'approach';
+      else followObjective(state, unit, dt, ops);
       return;
     }
 
