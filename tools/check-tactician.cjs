@@ -290,7 +290,7 @@ async function renderInBrowser() {
     return difference / (count * 4);
   }
   await waitFor(() => rig.ready, 'combined sprite atlases');
-  await Promise.all(['frontier-warhorse.webp', 'commander-atlas.png', 'commander-upper.webp', 'commander-carry.webp'].map(asset));
+  await Promise.all(['frontier-warhorse.webp', 'vanguard-ground.webp'].map(asset));
 
   const rules = CommanderSkirmish;
   const unit = { ...rules.create({ mode: 'duel', player: 'tactician' }).units[0], facing: 1, phase: 0, gait: 0 };
