@@ -46,6 +46,9 @@
     }),
   });
   const BODY_GAP = 43;
+  const ALLY_YIELD_MEMORY = .18;
+  const ALLY_YIELD_SCALE = .45;
+  const ALLY_PASS_TIME = .95;
   const DASH_COOLDOWN = 2.7;
   const DASH_TIME = .18;
   const DASH_SPEED = 670;
@@ -301,7 +304,7 @@
     const recruits = frontier.reinforcementPlan(state, camp, amount);
     const freeWings = state.cavalryTest ? [-1, 1].filter(wing =>
       !state.units.some(unit => unit.side === side && unit.hp > 0 && unit.cavalryRun?.wing === wing)) : [];
-    for (const [index, order] of recruits.entries()) {
+    for (const order of recruits) {
       if (freeWings.length && !order.homeRelief) {
         const rider = frontierRider(state.units.length, camp, freeWings.shift() < 0 ? 0 : 1);
         rider.frontierGates = state.frontier.gates;
@@ -314,12 +317,8 @@
       unit.rallyJoinedAt = order.squadRole === 'RALLYING' ? state.time : null;
       unit.marchToPass = unit.marchToPass && !state.frontier.passBattleStarted && !order.homeRelief;
       if (order.rally) {
-        const frontDir = Math.sign(state.frontier.points[0].x - order.rally.x) || camp.facing;
-        const rankOffset = unit.profile.weapon === 'shield' ? 56 : unit.profile.weapon === 'bow' ? -64 : 10;
-        Object.assign(unit, {
-          x: order.rally.x + frontDir * rankOffset - camp.facing * (index * 16),
-          y: order.rally.y + ((index % 3) - 1) * 52,
-        });
+        const station = frontier.reserveRallyStation(state, unit, order.rallyNode);
+        if (station) Object.assign(unit, { x: station.x, y: station.y });
       }
       unit.frontierGates = state.frontier.gates;
       state.units.push(unit);
@@ -617,8 +616,8 @@
     if (unit && unit.profile !== cavalry && unit.hp > 0 && unit.dash <= 0 && unit.stagger <= 0) turnAttack(unit, x);
   }
 
-  function nextGroundPoint(unit, x, y) {
-    return unit.field.frontier ? frontier.travel(unit, x, y) : groundPoint(unit.field, x, y);
+  function nextGroundPoint(unit, x, y, slide = true, from = unit) {
+    return unit.field.frontier ? frontier.travel(from, x, y, slide, unit) : groundPoint(unit.field, x, y);
   }
 
   function move(unit, x, y) {
@@ -1147,12 +1146,20 @@
     if (action.hit && action.left <= 0) unit.action = null;
   }
 
-  function walk(unit, dx, dy, speed, dt) {
+  function walk(unit, dx, dy, speed, dt, pass = unit.allyPass) {
     const length = Math.hypot(dx, dy);
     if (!length) return;
     if (!unit.flourish) face(unit, dx, dy);
     const step = speed * dt / Math.max(1, length);
-    move(unit, dx * step, dy * step);
+    if (pass && dx * pass.dx + dy * pass.dy > length * .25) {
+      const stride = length * step;
+      const lane = unit.y * pass.dx - unit.x * pass.dy;
+      const sideways = clamp(pass.lane - lane, -stride * .85, stride * .85);
+      const forward = Math.sqrt(stride ** 2 - sideways ** 2);
+      move(unit, pass.dx * forward - pass.dy * sideways, pass.dy * forward + pass.dx * sideways);
+    } else {
+      move(unit, dx * step, dy * step);
+    }
     unit.moving = true;
   }
 
@@ -1165,7 +1172,7 @@
 
   function ride(unit, input, dt) {
     if (unit.hp <= 0 || unit.stagger > 0) return;
-    walk(unit, mountedHorizontalInput(unit, input.x || 0), input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt);
+    walk(unit, mountedHorizontalInput(unit, input.x || 0), input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt, null);
   }
 
   function gallop(unit, speed, dt) {
@@ -1429,6 +1436,11 @@
     }
     if (!target) {
       if (state.frontier) {
+        const pass = unit.allyPass;
+        if (pass) {
+          walk(unit, pass.dx, pass.dy, unit.profile.speed * .73, dt);
+          return;
+        }
         const goal = frontier.objective(state, unit);
         const x = goal.x - unit.x;
         const y = goal.y - unit.y;
@@ -1500,19 +1512,129 @@
     walk(unit, alignX, y, unit.profile.speed * .73, dt);
   }
 
-  function separate(units) {
+  function startAllyPass(a, b, dx, dy, side, time) {
+    if (a.allyPass || b.allyPass) return;
+    const laneA = a.y * dx - a.x * dy;
+    const laneB = b.y * dx - b.x * dy;
+    const clearance = BODY_GAP + 4;
+    for (const direction of [side, -side]) {
+      const needed = clearance - (laneA - laneB) * direction;
+      const nx = -dy * direction;
+      const ny = dx * direction;
+      const toA = nextGroundPoint(a, a.x + nx * needed, a.y + ny * needed, false);
+      const toB = nextGroundPoint(b, b.x - nx * needed, b.y - ny * needed, false);
+      const roomA = (toA.x - a.x) * nx + (toA.y - a.y) * ny;
+      const roomB = (b.x - toB.x) * nx + (b.y - toB.y) * ny;
+      if (roomA + roomB < needed - .001) continue;
+      // If a bank takes one lane away, the fighter on the open side makes up the room.
+      const minA = Math.max(0, needed - roomB);
+      const maxA = Math.min(needed, roomA);
+      const laneOpen = (unit, offset, heading) => {
+        const from = { x: unit.x + nx * offset, y: unit.y + ny * offset };
+        const end = { x: from.x + dx * heading * BODY_GAP * 1.5, y: from.y + dy * heading * BODY_GAP * 1.5 };
+        return distance(nextGroundPoint(unit, end.x, end.y, false, from), end) < .001;
+      };
+      for (const offsetA of [clamp(needed / 2, minA, maxA), maxA, minA]) {
+        const offsetB = needed - offsetA;
+        if (!laneOpen(a, offsetA, 1) || !laneOpen(b, -offsetB, -1)) continue;
+        a.allyPass = { partner: b.index, dx, dy, lane: laneA + offsetA * direction, until: time + ALLY_PASS_TIME };
+        b.allyPass = { partner: a.index, dx: -dx, dy: -dy, lane: -laneB + offsetB * direction, until: time + ALLY_PASS_TIME };
+        return;
+      }
+    }
+  }
+
+  function finishAllyPass(state, unit, positions, onFoot) {
+    const pass = unit.allyPass;
+    if (!pass) return;
+    const partner = state.units[pass.partner];
+    const from = positions[unit.index];
+    const to = positions[pass.partner];
+    if (!onFoot || state.time >= pass.until || partner.hp <= 0 || partner.allyPass?.partner !== unit.index ||
+        (to.x - from.x) * pass.dx + (to.y - from.y) * pass.dy <= -BODY_GAP) {
+      unit.allyPass = null;
+      if (partner.allyPass?.partner === unit.index) partner.allyPass = null;
+    }
+  }
+
+  function yieldToAlly(a, b, positions, strides, time) {
+    if (a.allyPass?.partner === b.index) return;
+    const aStride = strides[a.index];
+    const bStride = strides[b.index];
+    if (!aStride && !bStride) return;
+
+    const relativeX = (aStride?.x ?? 0) - (bStride?.x ?? 0);
+    const relativeY = (aStride?.y ?? 0) - (bStride?.y ?? 0);
+    const stride = Math.hypot(relativeX, relativeY);
+    if (stride < .001) return;
+
+    const fromA = positions[a.index];
+    const fromB = positions[b.index];
+    const gapX = fromB.x - fromA.x;
+    const gapY = fromB.y - fromA.y;
+    const gap = Math.hypot(gapX, gapY);
+    const coincident = gap < .001;
+    const closing = coincident ? stride : (relativeX * gapX + relativeY * gapY) / gap;
+    if (closing < .001) return;
+
+    const aApproaches = aStride && (coincident || aStride.x * gapX + aStride.y * gapY > 0);
+    const bApproaches = bStride && (coincident || bStride.x * gapX + bStride.y * gapY < 0);
+    const share = aApproaches && bApproaches ? .5 : aApproaches ? .8 : .2;
+    const sideX = -relativeY / stride;
+    const sideY = relativeX / stride;
+    const walker = aApproaches && bApproaches ? null : aApproaches ? a : b;
+    // Widen the lane already between them. A head-on pair yields to its own right.
+    const lane = (a.x - b.x) * sideX + (a.y - b.y) * sideY;
+    let side = lane < -.001 ? -1 : 1;
+    if (aApproaches && bApproaches && aStride.x * bStride.x + aStride.y * bStride.y <
+        -.5 * Math.hypot(aStride.x, aStride.y) * Math.hypot(bStride.x, bStride.y)) {
+      startAllyPass(a, b, relativeX / stride, relativeY / stride, side, time);
+    }
+    // Keep going around the same side when the next neighbor is part of the same crowd.
+    if (walker?.allyYield?.until > time) side = walker.allyYield.side;
+    const width = Math.min(closing * ALLY_YIELD_SCALE, BODY_GAP / 3);
+    const available = direction => {
+      const dx = sideX * direction;
+      const dy = sideY * direction;
+      const toA = nextGroundPoint(a, a.x + dx * width * share, a.y + dy * width * share, false);
+      const toB = nextGroundPoint(b, b.x - dx * width * (1 - share), b.y - dy * width * (1 - share), false);
+      const room = (toA.x - a.x + b.x - toB.x) * dx + (toA.y - a.y + b.y - toB.y) * dy;
+      return { toA, toB, room };
+    };
+    let sidestep = available(side);
+    if (sidestep.room < width - .001) {
+      const other = available(-side);
+      if (other.room > sidestep.room + .001) {
+        sidestep = other;
+        side = -side;
+      }
+    }
+    if (sidestep.room <= .001) return;
+    move(a, sidestep.toA.x - a.x, sidestep.toA.y - a.y);
+    move(b, sidestep.toB.x - b.x, sidestep.toB.y - b.y);
+    if (walker) walker.allyYield = { side, until: time + ALLY_YIELD_MEMORY };
+    return true;
+  }
+
+  function separate(units, positions, strides, time) {
     for (let first = 0; first < units.length - 1; first++) {
       const a = units[first];
       if (a.hp <= 0 || a.structure) continue;
       for (let second = first + 1; second < units.length; second++) {
         const b = units[second];
         if (b.hp <= 0 || b.structure || a.cavalryRun?.stage === 'charge' || b.cavalryRun?.stage === 'charge') continue;
-        const x = b.x - a.x;
+        let x = b.x - a.x;
         if (x >= BODY_GAP || x <= -BODY_GAP) continue;
-        const y = b.y - a.y;
+        let y = b.y - a.y;
         if (y >= BODY_GAP || y <= -BODY_GAP) continue;
-        const range = Math.hypot(x, y);
+        let range = Math.hypot(x, y);
         if (range >= BODY_GAP) continue;
+        if (a.side === b.side && !a.dummy && !b.dummy && yieldToAlly(a, b, positions, strides, time)) {
+          x = b.x - a.x;
+          y = b.y - a.y;
+          range = Math.hypot(x, y);
+          if (range >= BODY_GAP) continue;
+        }
         const push = (BODY_GAP - range) * (a.dummy || b.dummy ? 1 : .5);
         const dx = range > .001 ? x / range * push : push;
         const dy = range > .001 ? y / range * push : 0;
@@ -1590,8 +1712,17 @@
     const positions = state.units.map(({ x, y }) => ({ x, y }));
     const activeUnits = state.units.filter(unit => unit.hp > 0);
     const activeActors = activeUnits.filter(unit => !unit.structure);
-    for (const unit of activeActors) decide(state, unit, input, dt, positions, activeUnits);
-    separate(activeActors);
+    const strides = [];
+    for (const unit of activeActors) {
+      const onFoot = !unit.dash && !unit.jump && !isMounted(state, unit);
+      finishAllyPass(state, unit, positions, onFoot);
+      decide(state, unit, input, dt, positions, activeUnits);
+      if (onFoot && unit.moving) {
+        const { x, y } = positions[unit.index];
+        if (x !== unit.x || y !== unit.y) strides[unit.index] = { x: unit.x - x, y: unit.y - y };
+      }
+    }
+    separate(activeActors, positions, strides, state.time);
     if (state.frontier) stepMedicine(state, player(state), dt, input.auto);
   }
 

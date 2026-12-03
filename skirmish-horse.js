@@ -92,19 +92,30 @@
     return previous.slice(1).map((value, i) => value + (next[i + 1] - value) * weight);
   }
 
-  function blendSpeed(speed, min, max) {
-    const t = Math.max(0, Math.min(1, (speed - min) / (max - min)));
+  function easeBetween(value, min, max) {
+    const t = Math.max(0, Math.min(1, (value - min) / (max - min)));
     return t * t * (3 - 2 * t);
   }
 
   function locomotionAt(speed) {
-    const motion = blendSpeed(speed, 8, 62);
-    const trotBlend = blendSpeed(speed, 108, 162);
-    const gallop = blendSpeed(speed, 200, 257);
+    const motion = easeBetween(speed, 8, 62);
+    const trotBlend = easeBetween(speed, 108, 162);
+    const gallop = easeBetween(speed, 200, 257);
     const walk = 1 - trotBlend;
     const trot = trotBlend - gallop;
     return { walk, trot, gallop, motion, effort: motion * (.30 * walk + .64 * trot + gallop),
       strideLength: 92 * walk + 148 * trot + STRIDE_LENGTH * gallop };
+  }
+
+  function reinPose(progress) {
+    const amount = easeBetween(progress, 0, .43) * (1 - easeBetween(progress, .55, 1));
+    const pitch = -.50 * amount;
+    // Rotate the body around the hind feet and move the rider with the saddle.
+    const saddleReach = SADDLE_X + 54;
+    const sin = Math.sin(pitch);
+    const cos = Math.cos(pitch);
+    return { amount, pitch, shift: (cos - 1) * saddleReach - sin * SADDLE_Y,
+      rise: -sin * saddleReach - (cos - 1) * SADDLE_Y, foreLift: 48 * amount, lean: -.48 * amount };
   }
 
   function blendStride(fast, walkFrames, trotFrames, walkPhase, trotPhase, { walk, trot, gallop }) {
@@ -147,7 +158,7 @@
     ctx.restore();
   }
 
-  function drawLeg(ctx, leg, cycle, gait, bob, pitch, length, jump, locomotion) {
+  function drawLeg(ctx, leg, cycle, gait, bob, pitch, length, jump, locomotion, rear) {
     const phase = (cycle + 1 - leg.contact) % 1;
     const stride = poseAt(leg.stride, phase);
     const [extension, hoofLift] = locomotion ? blendStride(stride, walkStride, trotStride,
@@ -155,10 +166,12 @@
     const jumpPhase = jump?.progress;
     const jumpFrame = jumpPhase == null ? null : Math.max(0, jumpPhase - leg.jumpLag * Math.sin(jumpPhase * Math.PI));
     const [reach, tuck] = jumpFrame == null ? [0, 0] : poseAt(leg.jump, jumpFrame);
-    const articulation = Math.min(1, gait + (jump?.blend || 0));
+    const articulation = Math.min(1, gait + (jump?.blend || 0) + (rear?.amount || 0));
     const energy = jump?.energy ?? 1;
-    const foot = (leg.hoof.x - ORIGIN_X) * SCALE + extension * gait + reach * energy - SADDLE_X;
-    const height = (leg.hoof.y - GROUND_Y) * SCALE - hoofLift * gait - tuck * energy - bob - SADDLE_Y;
+    const fore = rear && leg.bend > 0 ? rear : null;
+    const foot = (leg.hoof.x - ORIGIN_X) * SCALE + extension * gait + reach * energy - SADDLE_X -
+      (rear?.shift || 0) - 25 * (fore?.amount || 0);
+    const height = (leg.hoof.y - GROUND_Y) * SCALE - hoofLift * gait - tuck * energy - bob - SADDLE_Y - (fore?.foreLift || 0);
     // Undo the saddle transform so a planted hoof stays on the ground through the pitch.
     const sin = Math.sin(pitch);
     const cos = Math.cos(pitch);
@@ -221,26 +234,26 @@
     ctx.restore();
   }
 
-  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null) {
+  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null, rear = null) {
     if (!artwork.naturalWidth) return -(jump?.height || 0);
     const phase = cycle % 1;
     const bodyPose = poseAt(bodyStride, phase);
     const [lift, cant] = locomotion ? blendStride(bodyPose, walkBody, trotBody, phase, phase, locomotion) : bodyPose;
-    const effort = locomotion?.effort ?? gait;
+    const effort = (locomotion?.effort ?? gait) * (1 - (rear?.amount || 0));
     const [gather, jumpPitch, stretch] = jump?.progress == null ? [0, 0, 0] : poseAt(bodyJump, jump.progress);
     const energy = jump?.energy ?? 1;
-    const bob = lift * gait + gather * energy;
-    const pitch = cant * gait + jumpPitch * energy;
+    const bob = lift * gait + gather * energy - (rear?.rise || 0);
+    const pitch = cant * gait + jumpPitch * energy + (rear?.pitch || 0);
     const length = 1 + stretch * energy;
     const elevation = (jump?.height || 0) - bob;
-    drawShadow(ctx, Math.max(0, elevation));
+    drawShadow(ctx, rear ? 0 : Math.max(0, elevation));
     if (jump?.progress != null) {
       drawHoofDust(ctx, jump.progress, .10, .23, -62, 49 * energy, .45);
       drawHoofDust(ctx, jump.progress, .77, .23, 44, 52 * energy, .53);
       drawHoofDust(ctx, jump.progress, .89, .11, -47, 27 * energy, .36);
     }
     ctx.save();
-    ctx.translate(0, -elevation);
+    ctx.translate(rear?.shift || 0, -elevation);
     ctx.save();
     ctx.translate(SADDLE_X, SADDLE_Y);
     ctx.rotate(pitch);
@@ -248,18 +261,18 @@
     ctx.translate(-SADDLE_X, -SADDLE_Y);
     ctx.scale(SCALE, SCALE);
     ctx.translate(-ORIGIN_X, -GROUND_Y);
-    if (gait > .03 || jump?.blend > 0) {
+    if (gait > .03 || jump?.blend > 0 || rear?.amount > 0) {
       const trail = jump?.progress == null ? 0 : Math.sin(Math.PI * jump.progress) * jump.blend * energy;
       drawTail(ctx, phase, Math.max(effort, 1.17 * trail));
-      for (const leg of legs) drawLeg(ctx, leg, phase, gait, bob, pitch, length, jump, locomotion);
+      for (const leg of legs) drawLeg(ctx, leg, phase, gait, bob, pitch, length, jump, locomotion, rear);
       ctx.clip(body, 'evenodd');
     }
     ctx.drawImage(artwork, 0, 0, WIDTH, HEIGHT);
     ctx.restore();
-    if (mounted) drawReins(ctx, pitch, length, effort, jump?.lean || 0);
+    if (mounted) drawReins(ctx, pitch, length, effort, (jump?.lean || 0) + (rear?.lean || 0));
     ctx.restore();
     return -elevation;
   }
 
-  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH, locomotionAt };
+  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH, locomotionAt, reinPose };
 })();

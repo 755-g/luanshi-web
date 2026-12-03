@@ -56,6 +56,7 @@
   const objective = byId('skirmish-objective');
   const frontierTools = byId('frontier-tools');
   const frontierMapToggle = byId('frontier-map-toggle');
+  const spectatorSpeedButton = byId('frontier-spectator-speed');
   const frontierRecruit = byId('frontier-recruit');
   const cavalryFollowButton = byId('frontier-follow-cavalry');
   const cavalrySlowButton = byId('frontier-slow-cavalry');
@@ -1496,8 +1497,7 @@
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
       ctx.translate(x, y);
-      const profile = unit.cavalryRun && !reducedMotion ? .77 + .23 * Math.abs(unit.dx) : 1;
-      ctx.scale(axis * scale * profile, scale);
+      ctx.scale(axis * scale, scale);
       const height = rules.jumpHeight(unit.jump);
       const jumpProgress = mounted && unit.jump?.mounted && !reducedMotion ? 1 - unit.jump.left / unit.jump.duration : null;
       const blend = jumpProgress == null ? 0 : Math.min(1, jumpProgress / .085, (1 - jumpProgress) / .11);
@@ -1505,14 +1505,17 @@
       const arch = jumpProgress == null ? 0 : Math.sin(Math.PI * jumpProgress);
       const lean = .52 * arch * (1 + .45 * Math.cos(Math.PI * jumpProgress)) * energy;
       const locomotion = reducedMotion ? null : unit.horseLocomotion;
-      const horseGait = mounted && !reducedMotion ? (locomotion?.motion ?? unit.gait ?? 0) * (1 - blend) : 0;
+      const horse = globalThis.SkirmishHorse;
+      const stop = unit.cavalryRun?.reinStop;
+      const rear = !reducedMotion && unit.hp > 0 && stop ? horse.reinPose(stop.progress) : null;
+      const horseGait = mounted && !reducedMotion ? (locomotion?.motion ?? unit.gait ?? 0) * (1 - blend) * (1 - (rear?.amount || 0)) : 0;
       let horseOffset = 0;
       if (mounted) {
         const holdingReins = cavalry || (!action?.mounted && !unit.combo?.mounted);
         const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height }
           : lift ? { height: lift / COMMANDER_SCALE } : null;
-        horseOffset = globalThis.SkirmishHorse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump, locomotion);
-        ctx.translate(0, horseOffset);
+        horseOffset = horse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump, locomotion, rear);
+        ctx.translate(rear?.shift || 0, horseOffset);
       } else {
         ellipse(ctx, 0, 3, 30, 8, '#170e0ca8');
       }
@@ -1521,7 +1524,8 @@
         : unit;
       if (cavalry) {
         const targetMounted = trainingMode === 'duel' && rules.isMounted(battle, battle.units[1 - unit.index]);
-        const riderHeight = unit.hp > 0 ? cavalryRig.draw(ctx, pose, locomotion?.effort ?? horseGait, lean, targetMounted) : 148;
+        const effort = (locomotion?.effort ?? horseGait) * (1 - (rear?.amount || 0));
+        const riderHeight = unit.hp > 0 ? cavalryRig.draw(ctx, pose, effort, lean + (rear?.lean || 0), targetMounted) : 148;
         ctx.restore();
         return (riderHeight - horseOffset) * COMMANDER_SCALE;
       }
@@ -2713,23 +2717,22 @@
   }
 
   function cavalryStage(run) {
-    if (run.stage === 'charge') return run.struck ? '穿出' : run.speed < globalThis.FrontierCavalry.IMPACT_SPEED ? '助跑' : '冲锋';
-    return { roam: '游走', approach: '绕向起跑点', withdraw: '撤出' }[run.stage];
+    if (run.reinStop) return '勒马急停';
+    if (run.stage === 'charge') return run.struck ? '冲出阵线' : run.speed < globalThis.FrontierCavalry.IMPACT_SPEED ? '助跑' : '冲锋';
+    if (run.stage === 'return') return '勒马折返';
+    return { roam: '游走', approach: '接近敌阵' }[run.stage];
   }
 
   function drawCavalryRoute() {
     const unit = battle.units[cavalryFollow];
     const run = unit?.cavalryRun;
-    if (!run || unit.hp <= 0) return;
-    const point = run.stage === 'approach' ? run.plan.start : run.stage === 'charge' ? run.plan.exit : run.next;
-    if (!point || run.stage === 'roam') return;
+    if (!run || unit.hp <= 0 || run.reinStop) return;
+    if (run.stage === 'roam' || run.speed < 25) return;
+    const length = 95 + run.speed * .32;
     ctx.save();
     ctx.setLineDash([5, 7]);
     const color = sides[unit.side].color;
-    if (run.stage === 'approach') strokeSegment(point.x * sx, point.y * sy, run.plan.exit.x * sx, run.plan.exit.y * sy, `${color}78`, 1.5);
-    strokeSegment(unit.x * sx, unit.y * sy, point.x * sx, point.y * sy, color, 1.4);
-    ctx.setLineDash([]);
-    ellipse(ctx, point.x * sx, point.y * sy, 7, 3.5, color);
+    strokeSegment(unit.x * sx, unit.y * sy, (unit.x + unit.dx * length) * sx, (unit.y + unit.dy * length) * sy, color, 1.4);
     ctx.restore();
   }
 
@@ -3408,7 +3411,7 @@
     }
     if (battle.aiDuel && (battle.phase === 'fighting' || event.code !== 'Space')) return;
     if (event.code === 'KeyL' && (!rules.player(battle).profile.flourish || (event.repeat && !keys.has('KeyL')))) return;
-    if (event.code === 'Space' && ['skirmish-start', 'skirmish-ai-start', 'skirmish-retry'].includes(event.target.id)) return;
+    if (event.code === 'Space' && ['skirmish-start', 'skirmish-ai-start', 'skirmish-retry', 'frontier-spectator-speed'].includes(event.target.id)) return;
     if (event.code === 'Space' && battle.phase === 'fighting' && !rules.player(battle)?.profile.airAttack && !rules.isMounted(battle) &&
         event.target.closest?.('button, a')) return;
     event.preventDefault();
@@ -3454,6 +3457,10 @@
   });
   byId('skirmish-restart').addEventListener('click', () => restart(false));
   frontierMapToggle.addEventListener('click', () => setOverview(!showOverview));
+  spectatorSpeedButton.addEventListener('click', () => {
+    playbackRate = playbackRate === 4 ? 1 : playbackRate * 2;
+    spectatorSpeedButton.textContent = `倍速 ${playbackRate}×`;
+  });
   cavalryFollowButton.addEventListener('click', () => {
     followNextRider();
     if (showOverview) setOverview(false);
@@ -3547,6 +3554,7 @@
     modeLink.textContent = '操控白袍小将';
     modeLink.href = './skirmish.html?level=frontier';
     frontierRecruit.hidden = true;
+    spectatorSpeedButton.hidden = cavalryTest;
     selected.textContent = '观察者';
     byId('skirmish-move-label').textContent = '快速移动镜头';
     byId('frontier-spectator-hint').hidden = false;
@@ -3720,7 +3728,15 @@
       ? battle.units.filter(unit => rules.isMounted(battle, unit)) : hero && rules.isMounted(battle, hero) ? [hero] : [];
     const ridingPositions = riders.map(unit => ({ unit, x: unit.x, y: unit.y }));
     const simulationTime = (dt - frozen) * playbackRate;
-    if (simulationTime > 0) rules.step(battle, simulationTime, inputDirection());
+    if (playing && simulationTime > 0) {
+      const input = inputDirection();
+      // Keep fast playback within the rules engine's per-step time limit.
+      const steps = Math.ceil(playbackRate);
+      const stepTime = simulationTime / steps;
+      for (let step = 0; step < steps && battle.phase === 'fighting'; step++) {
+        rules.step(battle, stepTime, input);
+      }
+    }
     for (const { unit, x, y } of ridingPositions) {
       const travel = unit.moving ? Math.hypot(unit.x - x, unit.y - y) : 0;
       const horse = globalThis.SkirmishHorse;

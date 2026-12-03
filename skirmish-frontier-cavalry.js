@@ -5,14 +5,16 @@
   const TURN_WALK = 94;
   const ACCELERATION = 350;
   const BRAKING = 470;
+  const REIN_BRAKING = 3300;
+  const REIN_STOP_TIME = .52;
   const CHARGE_SPEED = 542;
+  const CHARGE_ACCELERATION = 1035;
   const IMPACT_SPEED = 394;
-  const RUN_UP = 365;
-  const RUN_OUT = 282;
+  const RUN_OUT = 600;
   const NOSE = 47;
   const CONTACT = 34;
   const BRACE_TIME = .46;
-  const ANGLES = [-1.05, -.72, -.36, 0, .36, .72, 1.05, -1.56, 1.56];
+  const AVOID_ANGLES = [.48, .86, 1.24, 1.63, 2.14, Math.PI];
   const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const project = (point, dx, dy, length) => ({ x: point.x + dx * length, y: point.y + dy * length });
@@ -21,54 +23,32 @@
   const angleBetween = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 
   function rider(lane) {
-    return { wing: lane, lane, stage: 'roam', checkAt: lane < 0 ? 0 : .24, readyAt: 0, speed: 0, heading: null,
+    return { wing: lane, stage: 'roam', checkAt: lane < 0 ? 0 : .24, speed: 0, heading: null,
       attempts: 0, breaks: 0, stops: 0 };
-  }
-
-  function lanePoint(unit, home, foes, clear) {
-    const run = unit.cavalryRun;
-    const y = run.lane * 200;
-    const points = [[0, y], [220, y], [-220, y], [105, -y], [-220, -y], [0, 0]]
-      .map(([x, offset]) => ({ x: home.x + x, y: home.y + offset }));
-    return points.find(point => distance(unit, point) > 60 && clear(unit, unit, point) &&
-      foes.every(foe => distance(foe, point) > 175));
-  }
-
-  function shot(unit, allies, foes, clear) {
-    const threats = [];
-    for (const target of foes) {
-      const gap = distance(unit, target);
-      if (gap > 960) continue;
-      const engaged = allies.some(ally => distance(ally, target) < 295);
-      if (!engaged && target.profile.weapon !== 'bow') continue;
-      const priority = (engaged ? 150 : 0) + (target.profile.weapon === 'bow' ? 78 : 0) - gap * .22;
-      threats.push({ target, priority });
-    }
-    threats.sort((a, b) => b.priority - a.priority);
-    const direction = unit.camp.facing > 0 ? 0 : Math.PI;
-    const lane = unit.cavalryRun.lane;
-    let best;
-    for (const { target, priority } of threats.slice(0, 6)) {
-      for (const offset of ANGLES) {
-        const heading = direction + offset;
-        const dx = Math.cos(heading);
-        const dy = Math.sin(heading);
-        if (front(target, dx) && (target.brace > .25 || shieldLine(target, foes))) continue;
-        const start = project(target, dx, dy, -RUN_UP);
-        const exit = project(target, dx, dy, RUN_OUT);
-        const approach = distance(unit, start);
-        const score = priority - approach * .47 + (front(target, dx) ? 0 : 68) - lane * dy * 37;
-        if (score <= (best?.score ?? -Infinity) || !clear(unit, unit, start) || !clear(unit, start, exit)) continue;
-        if (foes.some(foe => foe !== target && distance(foe, start) < 157)) continue;
-        best = { start, exit, target: target.index, contact: { x: target.x, y: target.y }, heading, score };
-      }
-    }
-    return best;
   }
 
   function shieldLine(target, foes) {
     return target.profile.weapon === 'shield' && foes.some(other => other !== target && other.profile.weapon === 'shield' &&
       Math.abs(other.x - target.x) < 95 && distance(other, target) < 116);
+  }
+
+  function chooseTarget(unit, foes, clear) {
+    const run = unit.cavalryRun;
+    let best;
+    let highest = -Infinity;
+    for (const target of foes) {
+      const gap = distance(unit, target);
+      if (gap > 1060) continue;
+      const dx = (target.x - unit.x) / Math.max(1, gap);
+      const dy = (target.y - unit.y) / Math.max(1, gap);
+      const guarded = front(target, dx) && (target.brace > .25 || shieldLine(target, foes));
+      const score = -gap * .22 + (target.profile.weapon === 'bow' ? 58 : 0) - (guarded ? 135 : 0) +
+        (target.index === run.target ? 44 : 0) + (unit.dx * dx + unit.dy * dy) * 40 - run.wing * dy * 15;
+      if (score <= highest || !clear(unit, unit, target)) continue;
+      best = target;
+      highest = score;
+    }
+    return best;
   }
 
   function faceRider(unit, dx, dy, face) {
@@ -77,15 +57,49 @@
     if (Math.abs(dx) < .19) unit.facing = previous;
   }
 
-  function maneuver(unit, goal, dt, { move, face }) {
+  function stepReinStop(unit, dt, move) {
+    const run = unit.cavalryRun;
+    unit.moving = false;
+    if (run.speed > 0) {
+      const elapsed = Math.min(dt, run.speed / REIN_BRAKING);
+      const speed = Math.max(0, run.speed - REIN_BRAKING * dt);
+      const stride = (run.speed + speed) * .5 * elapsed;
+      const { x, y } = unit;
+      move(unit, unit.dx * stride, unit.dy * stride);
+      unit.moving = distance(unit, { x, y }) > .04;
+      run.speed = speed;
+    }
+    run.reinStop.progress += dt / REIN_STOP_TIME;
+    if (run.reinStop.progress >= 1) run.reinStop = null;
+  }
+
+  function clearHeading(unit, heading, range, clear) {
+    return clear(unit, unit, project(unit, Math.cos(heading), Math.sin(heading), range));
+  }
+
+  function steer(unit, aim, dt, { move, face, clear }, running) {
     const run = unit.cavalryRun;
     const heading = run.heading ?? Math.atan2(unit.dy, unit.dx);
-    const gap = goal ? distance(unit, goal) : 0;
-    const aim = gap > 1 ? Math.atan2(goal.y - unit.y, goal.x - unit.x) : heading;
-    const turn = angleBetween(heading, aim);
-    const corner = clamp((Math.abs(turn) - .23) / .94, 0, 1);
-    const cornerSpeed = GALLOP - (GALLOP - TURN_WALK) * corner;
-    const targetSpeed = Math.min(cornerSpeed, Math.sqrt(2 * BRAKING * gap));
+    let turn = angleBetween(heading, aim);
+    const range = clamp(run.speed * .55, 98, 280);
+    const probe = heading + clamp(turn, -.45, .45);
+    if (!clearHeading(unit, probe, range, clear)) {
+      const side = run.turnSide || Math.sign(turn) || run.wing;
+      for (const offset of AVOID_ANGLES) {
+        const safe = [side, -side].find(sign => clearHeading(unit, heading + sign * offset, range, clear));
+        if (safe) {
+          turn = safe * offset;
+          run.turnSide = safe;
+          break;
+        }
+      }
+    } else if (Math.abs(turn) > 2.65 && run.stage === 'return') {
+      turn = Math.abs(turn) * run.turnSide;
+    }
+    const corner = running ? clamp((Math.abs(turn) - .25) / 1.44, 0, 1) : clamp((Math.abs(turn) - .23) / .94, 0, 1);
+    const depth = running ? 1 : clamp((Math.abs(Math.sin(aim)) - .16) / .26, 0, 1);
+    const minPace = running ? 176 : TURN_WALK;
+    const targetSpeed = minPace + ((running ? 288 : GALLOP) - minPace) * Math.min(1 - corner, depth);
     const speed = run.speed + clamp(targetSpeed - run.speed, -BRAKING * dt, ACCELERATION * dt);
     const turnRate = 4.9 - 2.45 * clamp((speed - TURN_WALK) / (GALLOP - TURN_WALK), 0, 1);
     run.heading = heading + clamp(turn, -turnRate * dt, turnRate * dt);
@@ -98,67 +112,82 @@
     const traveled = distance(unit, { x, y });
     run.speed = stride > .01 ? speed * Math.min(1, traveled / stride) : speed;
     unit.moving = traveled > .04;
+    return traveled;
   }
 
-  function beginRun(run, exit, now) {
+  function beginRun(unit, gap) {
+    const run = unit.cavalryRun;
     run.stage = 'charge';
-    run.plan.exit = exit;
-    run.plan.heading = run.heading;
     run.attempts++;
     run.struck = false;
-    run.until = now + 2.3;
+    run.forward = gap + 205;
   }
 
-  function withdraw(run, now, goal, delay = 1.25) {
-    run.stage = 'withdraw';
-    run.next = goal;
-    run.readyAt = now + delay;
-    run.until = now + 2.6;
-    run.plan = null;
+  function startReturn(run, clearance = 0) {
+    run.stage = 'return';
+    run.clearance = clearance;
+    run.turnSide = run.wing;
+    run.checkAt = 0;
   }
 
   function charge(unit, foes, now, dt, ops) {
     const run = unit.cavalryRun;
-    const { heading, exit, start } = run.plan;
+    const heading = run.heading;
     const dx = Math.cos(heading);
     const dy = Math.sin(heading);
-    const remaining = (exit.x - unit.x) * dx + (exit.y - unit.y) * dy;
-    const speed = Math.min(CHARGE_SPEED, run.speed + 655 * dt);
-    const stride = Math.min(Math.max(0, remaining), (run.speed + speed) * .5 * dt);
-    run.speed = speed;
+    if (run.forward <= 0 || !clearHeading(unit, heading, clamp(run.speed * .52, 135, 280), ops.clear)) {
+      startReturn(run);
+      steer(unit, heading + run.turnSide * 1.45, dt, ops, true);
+      return;
+    }
+    const speed = Math.min(CHARGE_SPEED, run.speed + CHARGE_ACCELERATION * dt);
+    const stride = (run.speed + speed) * .5 * dt;
     faceRider(unit, dx, dy, ops.face);
-    let contact = stride;
+    const stoppingDistance = run.speed ** 2 / (2 * REIN_BRAKING);
+    let contact = Math.max(stride, stoppingDistance + 92);
     let target;
     if (!run.struck) for (const foe of foes) {
       const x = foe.x - unit.x;
       const y = foe.y - unit.y;
       const ahead = x * dx + y * dy;
       const across = x * -dy + y * dx;
-      if (ahead < 0 || Math.abs(across) >= CONTACT || !ops.clear(unit, unit, foe)) continue;
+      if (ahead < 0 || Math.abs(across) >= CONTACT) continue;
       const entry = Math.max(0, ahead - NOSE - Math.sqrt(CONTACT ** 2 - across ** 2));
-      if (entry > contact) continue;
+      if (entry > contact || !ops.clear(unit, unit, foe)) continue;
       contact = entry;
       target = foe;
     }
-    if (target) {
+    const defended = target && contact > stoppingDistance + 16 && front(target, dx) &&
+      (target.brace >= .75 || shieldLine(target, foes));
+    if (!run.struck && run.speed >= IMPACT_SPEED && defended) {
+      startReturn(run, 180);
+      run.stops++;
+      run.reinStop = { progress: 0 };
+      stepReinStop(unit, dt, ops.move);
+      return;
+    }
+    run.speed = speed;
+    if (target && contact <= stride) {
       const outcome = run.speed < IMPACT_SPEED ? 'short' : front(target, dx) && target.brace >= 1 ? 'braced'
         : front(target, dx) && shieldLine(target, foes) ? 'shielded' : 'broken';
       run.struck = true;
-      if (outcome === 'broken') run.breaks++;
-      else run.stops++;
       ops.impact(unit, target, outcome, dx, dy);
-      if (outcome !== 'broken') {
+      if (outcome === 'braced' || outcome === 'shielded') {
+        run.stops++;
         ops.move(unit, dx * contact, dy * contact);
-        withdraw(run, now, start, 1.8);
+        startReturn(run, 180);
         run.speed = outcome === 'shielded' ? 109 : 0;
         run.brakeUntil = now + (outcome === 'shielded' ? .24 : .37);
         return;
       }
+      if (outcome === 'broken') run.breaks++;
+      run.forward = RUN_OUT;
     }
     const { x, y } = unit;
     ops.move(unit, dx * stride, dy * stride);
-    unit.moving = distance(unit, { x, y }) > .2;
-    if (stride >= remaining || !unit.moving || now >= run.until) withdraw(run, now, exit);
+    const traveled = distance(unit, { x, y });
+    run.forward -= traveled;
+    unit.moving = traveled > .04;
   }
 
   function brace(state, unit, dt) {
@@ -187,9 +216,14 @@
     const run = unit.cavalryRun;
     const now = state.time;
     if (!living(unit)) return;
-    if (unit.stagger > 0) {
-      if (run.stage === 'charge') withdraw(run, now, run.plan.start, 1.8);
+    if (unit.stagger > 0 && !(run.stage === 'charge' && run.speed >= IMPACT_SPEED)) {
+      if (run.stage === 'charge') startReturn(run, 180);
       run.speed = 0;
+      run.reinStop = null;
+      return;
+    }
+    if (run.reinStop) {
+      stepReinStop(unit, dt, ops.move);
       return;
     }
     const foes = state.units.filter(other => living(other) && other.side !== unit.side);
@@ -197,72 +231,50 @@
       charge(unit, foes, now, dt, ops);
       return;
     }
-    if (run.stage === 'withdraw') {
-      if (now < (run.brakeUntil ?? 0)) {
-        if (run.speed > 0) {
-          run.speed = Math.max(0, run.speed - dt * 390);
-          ops.move(unit, unit.dx * run.speed * dt, unit.dy * run.speed * dt);
-          unit.moving = run.speed > 6;
-        }
-        return;
+    if (now < (run.brakeUntil ?? 0)) {
+      if (run.speed > 0) {
+        run.speed = Math.max(0, run.speed - dt * 390);
+        ops.move(unit, unit.dx * run.speed * dt, unit.dy * run.speed * dt);
+        unit.moving = run.speed > 6;
       }
-      if (distance(unit, run.next) > 55 && now < run.until) {
-        maneuver(unit, run.next, dt, ops);
-        ops.thrust(unit, foes);
-        return;
-      }
-      run.stage = 'roam';
-      run.lane *= -1;
-      run.waypoint = null;
-    }
-    if (run.stage === 'approach') {
-      const { start, contact, target, heading } = run.plan;
-      const enemy = state.units[target];
-      const gap = distance(unit, start);
-      const dx = Math.cos(heading);
-      const dy = Math.sin(heading);
-      if (!living(enemy) || distance(enemy, contact) > 156 || now > run.until || (gap > 110 && !ops.clear(unit, unit, start))) {
-        run.stage = 'roam';
-        run.checkAt = now + .43;
-        run.plan = null;
-      } else {
-        const course = run.heading ?? Math.atan2(unit.dy, unit.dx);
-        const cross = (contact.y - unit.y) * Math.cos(course) - (contact.x - unit.x) * Math.sin(course);
-        const ahead = (contact.x - unit.x) * Math.cos(course) + (contact.y - unit.y) * Math.sin(course);
-        if (gap < 118 && Math.abs(angleBetween(course, heading)) < .25 && Math.abs(cross) < 27 && ahead > 235) {
-          const exit = project(unit, Math.cos(course), Math.sin(course), ahead + RUN_OUT);
-          if (ops.clear(unit, unit, exit) && !(front(enemy, Math.cos(course)) && enemy.brace > .25)) {
-            beginRun(run, exit, now);
-            charge(unit, foes, now, dt, ops);
-          } else withdraw(run, now, start, .7);
-        } else {
-          const approach = gap < 108 && ahead > 255 ? project(start, dx, dy, 108) : start;
-          maneuver(unit, approach, dt, ops);
-        }
-        return;
-      }
+      return;
     }
     if (now >= run.checkAt) {
-      run.checkAt = now + .43;
-      const friends = state.units.filter(other => living(other) && other.side === unit.side && !other.cavalryRun);
-      if (now >= run.readyAt && !unit.action) {
-        run.plan = shot(unit, friends, foes, ops.clear);
-        if (run.plan) {
-          run.stage = 'approach';
-          run.until = now + 4.6;
-          maneuver(unit, run.plan.start, dt, ops);
-          return;
-        }
-      }
-      if (!run.waypoint || distance(unit, run.waypoint) < 50 || !ops.clear(unit, unit, run.waypoint)) {
-        const infantry = friends.filter(friend => (friend.post === 0 || friend.attackingCamp) && distance(unit, friend) < 710);
-        const lead = infantry.sort((a, b) => (b.x - a.x) * unit.camp.facing)[0];
-        const home = lead ? project(lead, -unit.camp.facing, 0, 155) : null;
-        run.waypoint = home && lanePoint(unit, home, foes, ops.clear) || ops.objective(state, unit);
-        if (home && distance(unit, run.waypoint) < 40) run.lane *= -1;
-      }
+      run.checkAt = now + .22;
+      run.target = chooseTarget(unit, foes, ops.clear)?.index;
     }
-    maneuver(unit, run.waypoint, dt, ops);
+    const heading = run.heading ?? Math.atan2(unit.dy, unit.dx);
+    const target = state.units[run.target];
+    if (!target || !living(target)) {
+      run.stage = 'roam';
+      const goal = ops.objective(state, unit);
+      const aim = distance(unit, goal) > 40 ? Math.atan2(goal.y - unit.y, goal.x - unit.x) : heading + run.wing * .85;
+      steer(unit, aim, dt, ops, false);
+      return;
+    }
+
+    const gap = distance(unit, target);
+    const bearing = Math.atan2(target.y - unit.y, target.x - unit.x);
+    const guarded = front(target, Math.cos(bearing)) && (target.brace > .25 || shieldLine(target, foes));
+    if (run.clearance > 0 || gap < 218) {
+      if (!(run.clearance > 0)) startReturn(run, 255);
+      // Keep moving past close enemies before committing to a turn back in.
+      const away = angleBetween(heading, bearing);
+      const aim = Math.abs(away) > .68 ? heading : bearing + run.turnSide * 1.2;
+      run.clearance -= steer(unit, aim, dt, ops, true);
+      return;
+    }
+    if (run.stage !== 'return') run.stage = 'approach';
+    const alignment = Math.abs(angleBetween(heading, bearing));
+    if (!guarded && !unit.action && gap >= 246 && gap < 650 && alignment < .11 &&
+        Math.sin(alignment) * gap < 27 && clearHeading(unit, heading, gap + 150, ops.clear)) {
+      run.heading = heading;
+      beginRun(unit, gap);
+      charge(unit, foes, now, dt, ops);
+      return;
+    }
+    const aim = guarded ? bearing + run.wing * .92 : bearing;
+    steer(unit, aim, dt, ops, true);
     ops.thrust(unit, foes);
   }
 
