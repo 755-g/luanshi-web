@@ -19,7 +19,7 @@
       ['dummy', '木桩练习', './skirmish.html?training=dummy'],
       ['duel', '1v1 对练', './skirmish.html?training=duel'],
       ['charge', '铁骑冲锋', './skirmish.html?training=charge'],
-      ['commander', '白袍小将练习', './skirmish.html?training=commander'],
+      ['commander', '将领练习', './skirmish.html?training=commander'],
     ]],
   ];
 

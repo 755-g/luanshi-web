@@ -187,12 +187,12 @@
     ctx.restore();
   }
 
-  function drawReins(ctx, pitch, length, gait, riderLean) {
+  function drawReins(ctx, pitch, length, gait, riderLean, grip) {
     const bitX = SADDLE_X + 62 * length * Math.cos(pitch) + 2 * Math.sin(pitch);
     const bitY = SADDLE_Y + 62 * length * Math.sin(pitch) - 2 * Math.cos(pitch);
     const lean = .22 + .32 * gait + riderLean;
-    const handX = SADDLE_X + 27 * Math.cos(lean) + 12 * Math.sin(lean);
-    const handY = SADDLE_Y + 27 * Math.sin(lean) - 12 * Math.cos(lean);
+    const handX = grip?.x ?? SADDLE_X + 27 * Math.cos(lean) + 12 * Math.sin(lean);
+    const handY = grip?.y ?? SADDLE_Y + 27 * Math.sin(lean) - 12 * Math.cos(lean);
     ctx.lineCap = 'round';
     ctx.strokeStyle = '#4a3124';
     ctx.lineWidth = 1.5;
@@ -221,7 +221,7 @@
     ctx.restore();
   }
 
-  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null) {
+  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null, grip = null) {
     if (!artwork.naturalWidth) return -(jump?.height || 0);
     const phase = cycle % 1;
     const bodyPose = poseAt(bodyStride, phase);
@@ -256,10 +256,10 @@
     }
     ctx.drawImage(artwork, 0, 0, WIDTH, HEIGHT);
     ctx.restore();
-    if (mounted) drawReins(ctx, pitch, length, effort, jump?.lean || 0);
+    if (mounted) drawReins(ctx, pitch, length, effort, jump?.lean || 0, grip);
     ctx.restore();
     return -elevation;
   }
 
-  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH, locomotionAt };
+  globalThis.SkirmishHorse = { draw, strideLength: STRIDE_LENGTH, locomotionAt, saddle: Object.freeze({ x: SADDLE_X, y: SADDLE_Y }) };
 })();
