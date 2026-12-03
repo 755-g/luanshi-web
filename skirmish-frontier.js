@@ -25,6 +25,8 @@
   const CAPTURE_SALUTE_TIME = .62;
   const SQUAD_SIZE = 6;
   const GARRISON_LIMIT = 3;
+  const POST_STATION_GAP = 58;
+  const POST_APPROACH_BUFFER = 95;
   const [SUPPLY, CENTER_LINE, FORWARD, MAIN_ATTACK, SECOND_ATTACK, GATE_GUARD] = [0, 1, 2, 3, 4, 5];
   const CAVALRY_OPENING_DURATION = 20;
   const MARCH_SPEED_ESTIMATE = 180; // Map units per second for a mixed infantry wave.
@@ -504,6 +506,9 @@
   }
 
   const canWalk = (from, to) => !firstBank(from, to) && !firstObstacle(from, to, BODY_CLEARANCE + 5);
+  const postStations = posts.map(post => [-64, 0, 64].flatMap(dy => [-120, -60, 0, 60, 120]
+    .map(dx => ({ x: post.x + dx, y: post.y + dy }))
+    .filter(station => inPost(post, station) && canWalk(post, station))));
 
   const keepBypass = [-408, 408].map(offset => ({ x: keep.x + offset, y: keepY - 128 }));
   const gateBypass = [
@@ -726,7 +731,44 @@
     return null;
   }
 
-  function yardWaypoint(unit, goal, index) {
+  function activeYardStation(unit, node) {
+    const station = unit.yardStation;
+    return station?.node === node && station.route === unit.march && station.stop === unit.march?.next ? station : null;
+  }
+
+  function freePostStation(state, unit, node, preferred, keepPreferred = false) {
+    const post = state.frontier.points[node];
+    const occupied = [];
+    for (const other of state.units) {
+      if (other === unit || other.hp <= 0 || other.structure) continue;
+      if (inPost(post, other, POST_APPROACH_BUFFER)) occupied.push(other);
+      if (other.side !== unit.side) continue;
+      const yard = activeYardStation(other, node);
+      if (yard?.point) occupied.push(yard.point);
+      if (other.squadRole === 'RALLYING' && other.rallyNode === node && other.rallyStation?.node === node) {
+        occupied.push(other.rallyStation);
+      }
+    }
+
+    const free = position => !occupied.some(other => distanceSquared(position, other) < POST_STATION_GAP ** 2);
+    if (keepPreferred && inPost(post, preferred) && free(preferred) && canWalk(post, preferred)) return preferred;
+    let best = Infinity;
+    let chosen = null;
+    for (const station of postStations[node]) {
+      const cost = distanceSquared(station, preferred);
+      if (cost >= best || !free(station)) continue;
+      best = cost;
+      chosen = station;
+    }
+    return chosen;
+  }
+
+  function yardWaypoint(state, unit, goal, index) {
+    const nearYard = inPost(goal, unit, POST_APPROACH_BUFFER);
+    const station = activeYardStation(unit, index);
+    if (nearYard && station?.point) return waypoint(unit, station.point, index);
+    if (nearYard && station?.retryAt > state.time) return unit;
+
     const { camp, member } = unit;
     const contesting = unit.attackingCamp || unit.squadRole === 'FIELD_SQUAD' || (index === 0 && member >= GARRISON_LIMIT);
     const columns = contesting ? 4 : 3;
@@ -748,9 +790,11 @@
     const clampedY = !secure(goal, unit.side)
       ? Math.max(-maxYOffset, Math.min(maxYOffset, depth * 78))
       : depth * 78;
-    const x = goal.x + clampedX;
-    const y = goal.y + clampedY;
-    return waypoint(unit, { x, y }, index);
+    const preferred = { x: goal.x + clampedX, y: goal.y + clampedY };
+    if (!nearYard) return waypoint(unit, preferred, index);
+    const point = freePostStation(state, unit, index, preferred, true);
+    unit.yardStation = { node: index, route: unit.march, stop: unit.march?.next, point, retryAt: state.time + .25 };
+    return point ? waypoint(unit, point, index) : unit;
   }
 
   function marchStops(unit, destination, assemble) {
@@ -782,7 +826,8 @@
     return waypoint(unit, { x, y }, nodes.indexOf(merge));
   }
 
-  function march(unit, destination, points, assemble = false) {
+  function march(state, unit, destination, assemble = false) {
+    const { points } = state.frontier;
     if (unit.march?.destination !== destination || unit.march.assemble !== assemble) {
       unit.march = { destination, assemble, stops: marchStops(unit, destination, assemble), next: 0 };
     }
@@ -794,7 +839,7 @@
       if (post) {
         if (targetCamp && targetCamp.side !== unit.side &&
             (index === targetCamp.forwardPost || index === targetCamp.supplyPost) && !secure(post, unit.side)) {
-          return yardWaypoint(unit, post, index);
+          return yardWaypoint(state, unit, post, index);
         }
         if (!inPost(post, unit) || Math.abs(unit.y - post.y) > 29) {
           const passage = { x: post.x, y: post.y + (unit.member % 3 - 1) * 19 };
@@ -807,7 +852,7 @@
     }
     if (assemble) return assemblyWaypoint(unit);
     const post = points[destination];
-    return post ? yardWaypoint(unit, post, destination) : waypoint(unit, nodes[destination], destination);
+    return post ? yardWaypoint(state, unit, post, destination) : waypoint(unit, nodes[destination], destination);
   }
 
   function attackTarget(state, side, squad) {
@@ -863,7 +908,23 @@
     return detour ?? unit;
   }
 
-  function rallyWaypoint(unit, points) {
+  function reserveRallyStation(state, unit, node) {
+    const post = state.frontier.points[node];
+    const current = unit.rallyStation;
+    if (current?.node === node) return current;
+
+    // Keep the weapon ranks and use another space when an earlier wave is still there.
+    const front = Math.sign(CENTER.x - post.x) || unit.camp.facing;
+    const rank = unit.profile.weapon === 'shield' ? 68 : unit.profile.weapon === 'bow' ? -72 : 12;
+    const preferred = { x: post.x + front * rank, y: post.y + ((unit.member % 3) - 1) * 64 };
+    const reserved = freePostStation(state, unit, node, preferred);
+    if (!reserved) return null;
+    unit.rallyStation = { ...reserved, node };
+    return unit.rallyStation;
+  }
+
+  function rallyWaypoint(state, unit) {
+    const { points } = state.frontier;
     const node = unit.rallyNode ?? homeNodeOf(unit.camp);
     const { camp } = unit;
     if (node >= posts.length) {
@@ -874,13 +935,9 @@
       return waypoint(unit, stage, node);
     }
     const post = points[node];
-    if (!inPost(post, unit, 95)) return march(unit, node, points);
-    // Keep shields forward and archers behind shields inside the safe rally buffer.
-    const frontDir = Math.sign(CENTER.x - post.x) || camp.facing;
-    const rankOffset = unit.profile.weapon === 'shield' ? 68 : unit.profile.weapon === 'bow' ? -72 : 12;
-    const laneOffset = ((unit.member % 3) - 1) * 64;
-    const stage = { x: post.x + frontDir * rankOffset, y: post.y + laneOffset };
-    return waypoint(unit, stage, node);
+    if (!inPost(post, unit, POST_APPROACH_BUFFER)) return march(state, unit, node);
+    const station = reserveRallyStation(state, unit, node);
+    return station ? waypoint(unit, station, node) : unit;
   }
 
   function formationEscortWaypoint(state, unit, destNode) {
@@ -924,13 +981,13 @@
         (target < posts.length && !secure(points[target], unit.side));
       if (threatActive) {
         if (target >= posts.length) {
-          if (distanceSquared(unit, unit.camp) > 550 ** 2) return march(unit, target, points);
+          if (distanceSquared(unit, unit.camp) > 550 ** 2) return march(state, unit, target);
           return waypoint(unit, {
             x: unit.camp.x + unit.camp.facing * 155,
             y: unit.camp.y + (unit.member % 3 - 1) * 44,
           }, target);
         }
-        return march(unit, target, points);
+        return march(state, unit, target);
       }
       unit.homeRelief = false;
       unit.squadRole = 'FIELD_SQUAD';
@@ -938,21 +995,21 @@
       unit.post = 0;
     }
 
-    if (unit.squadRole === 'RALLYING') return rallyWaypoint(unit, points);
+    if (unit.squadRole === 'RALLYING') return rallyWaypoint(state, unit);
 
     // Phase 1 opening march & fork assembly before dynamic takeover.
     if (unit.profile.weapon === 'bow' && unit.marchToPass) {
-      if (!passBattleStarted || !atPassApproach(unit)) return march(unit, 0, points, unit.attackingCamp && !passBattleStarted);
+      if (!passBattleStarted || !atPassApproach(unit)) return march(state, unit, 0, unit.attackingCamp && !passBattleStarted);
       unit.marchToPass = false;
     }
     if (unit.squadRole === 'RESERVE_FORK') {
       const fork = unit.camp.facing === 1 ? west : east;
       const pastFork = (unit.x - fork.x) * unit.camp.facing >= ASSEMBLY_START;
-      if (!passBattleStarted || (unit.marchToPass && !pastFork)) return march(unit, 0, points, true);
+      if (!passBattleStarted || (unit.marchToPass && !pastFork)) return march(state, unit, 0, true);
       unit.marchToPass = false;
       const fallbackCamp = state.frontier.armies[unit.side].attackCamp;
       if (unit.attackingCamp && fallbackCamp && (unit.targetNode === westNode || unit.targetNode === eastNode)) {
-        return march(unit, posts.length + camps.indexOf(fallbackCamp), points);
+        return march(state, unit, posts.length + camps.indexOf(fallbackCamp));
       }
     }
 
@@ -970,9 +1027,10 @@
       }
     }
 
-    const escortGoal = formationEscortWaypoint(state, unit, dest);
+    const closeToPost = dest < posts.length && inPost(points[dest], unit, POST_APPROACH_BUFFER);
+    const escortGoal = closeToPost ? null : formationEscortWaypoint(state, unit, dest);
     if (escortGoal) return waypoint(unit, escortGoal, dest);
-    return march(unit, dest, points);
+    return march(state, unit, dest);
   }
 
   const roadLengths = roadPaths.map(row => row.map(path => path.reduce((length, node, i) =>
@@ -1024,16 +1082,16 @@
     }
     if (node !== home) {
       const arrived = inPost(points[node], unit);
-      return { arrived, goal: arrived ? unit : march(unit, node, points) };
+      return { arrived, goal: arrived ? unit : march(state, unit, node) };
     }
     const arrived = distanceSquared(unit, station) <= station.radius ** 2;
     const goal = arrived ? unit : distanceSquared(unit, unit.camp) <= 640 ** 2
-      ? waypoint(unit, station, nodes.indexOf(station)) : march(unit, home, points);
+      ? waypoint(unit, station, nodes.indexOf(station)) : march(state, unit, home);
     return { arrived, goal };
   }
 
   function commanderObjective(state, unit, alive) {
-    const { points, armies } = state.frontier;
+    const { armies } = state.frontier;
     const army = armies[unit.side];
     const urgentNode = army.criticalThreat?.node;
     const attackNode = army.attackCamp ? homeNodeOf(army.attackCamp) : null;
@@ -1056,14 +1114,14 @@
       if (urgentNode === homeNodeOf(unit.camp) && distanceSquared(unit, unit.camp) <= 550 ** 2) {
         return waypoint(unit, { x: unit.camp.x + unit.camp.facing * 144, y: unit.camp.y }, urgentNode);
       }
-      return march(unit, urgentNode, points);
+      return march(state, unit, urgentNode);
     }
     if (!escort) {
       const home = homeNodeOf(unit.camp);
       const station = commanderAidStation(unit);
       unit.targetNode = home;
       return distanceSquared(unit, unit.camp) <= 640 ** 2
-        ? waypoint(unit, station, nodes.indexOf(station)) : march(unit, home, points);
+        ? waypoint(unit, station, nodes.indexOf(station)) : march(state, unit, home);
     }
     const destination = escort.targetNode ?? escort.post;
     unit.targetNode = destination;
@@ -1810,6 +1868,7 @@
             rallyNode,
             targetNode: rallyNode,
             rallyJoinedAt: state.time,
+            rallyStation: null,
             attackingCamp: false,
             member: idx,
             march: null,
@@ -1880,6 +1939,7 @@
     const wasPassStarted = war.passBattleStarted;
     if (!war.passBattleStarted) {
       for (const unit of alive) {
+        if (unit.cavalryRun && !state.cavalryTest) continue;
         if ((unit.post === 0 || unit.attackingCamp) && unit.x >= west.x && unit.x <= east.x &&
             Math.abs(unit.y - CENTER.y) <= PASS_LANE_OFFSET + 90) passArrivals.add(unit.side);
       }
@@ -1984,7 +2044,7 @@
     boundaryPoint, travel, canFight, projectileRange, projectileBarrier, fortificationContact, postOutline, inPost, medicineAvailable,
     deployment, gateOpen, create, nextFrontierRandom, objective, commanderObjective, commanderRetreat, commanderAidStation,
     tick, soldierCount, availableRecruits, reserveRecruits, supplyIncome,
-    reinforcementPlan, rallyPost, getSafeRallyNode, attackTarget, unitTargetCampSide, computeHostileDijkstra,
+    reinforcementPlan, rallyPost, reserveRallyStation, getSafeRallyNode, attackTarget, unitTargetCampSide, computeHostileDijkstra,
     evaluateTargetUtility, onDecisionTick, remainingRoadLength };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.SkirmishFrontier = api;

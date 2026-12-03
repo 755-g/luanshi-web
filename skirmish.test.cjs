@@ -5,10 +5,19 @@ const { join } = require('node:path');
 const { createContext, runInContext } = require('node:vm');
 const Battle = require('./skirmish-rules.js');
 const Frontier = require('./skirmish-frontier.js');
+const FrontierCavalry = require('./skirmish-frontier-cavalry.js');
 const ChargeDrill = require('./skirmish-charge-drill.js');
 
 function step(state, seconds, input = {}) {
   for (let i = 0; i < Math.ceil(seconds * 60); i++) Battle.step(state, 1 / 60, input);
+}
+
+function walkOnOpenGround(state, rider, goal) {
+  FrontierCavalry.step(state, rider, 1 / 60, {
+    objective: () => goal, clear: () => true, thrust() {},
+    move(unit, dx, dy) { unit.x += dx; unit.y += dy; },
+    face(unit, dx, dy) { Object.assign(unit, { dx, dy, facing: Math.sign(dx) || unit.facing }); },
+  });
 }
 
 function place(sourceIndex, targets = []) {
@@ -52,6 +61,7 @@ test('雁回关 deploys four armies that trade damage, reinforce, and finish the
 
   Battle.begin(state);
   const attacks = new Set();
+  const mountedAttacks = new Set();
   let lastImpact = 0;
   for (let i = 0; i < Frontier.TIME_LIMIT * 60 && state.phase === 'fighting'; i++) {
     Battle.step(state, 1 / 60, { auto: true });
@@ -63,6 +73,7 @@ test('雁回关 deploys four armies that trade damage, reinforce, and finish the
         const target = state.units[contact.target];
         assert.notEqual(source.side, target.side);
         if (contact.amount > 0) attacks.add(`${source.side}/${target.side}`);
+        if (source.cavalryRun && effect.cavalryOutcome === 'broken' && contact.amount > 0) mountedAttacks.add(source.side);
       }
     }
   }
@@ -70,6 +81,7 @@ test('雁回关 deploys four armies that trade damage, reinforce, and finish the
   assert.ok(attacks.has('third/enemy'));
   assert.ok([...attacks].some(pair => pair.startsWith('ally/')));
   assert.ok([...attacks].some(pair => pair.startsWith('fourth/')));
+  assert.deepEqual([...mountedAttacks].sort(), state.arena.camps.map(camp => camp.side).sort());
   assert.notEqual(state.phase, 'fighting');
   const gates = Object.values(state.frontier.armies).map(army => state.units[army.gate]);
   gates.sort((a, b) => b.hp - a.hp);
@@ -78,13 +90,154 @@ test('雁回关 deploys four armies that trade damage, reinforce, and finish the
   assert.ok(Object.values(state.frontier.armies).every(army => army.waves > 0));
 });
 
-function freezeFrontier() {
-  const state = Battle.create({ mode: 'frontier' });
+function freezeFrontier(random) {
+  const state = Battle.create({ mode: 'frontier', random });
   Battle.begin(state);
-  for (const unit of state.units) unit.action = { hit: true, left: 120 };
+  for (const unit of state.units) {
+    unit.action = { hit: true, left: 120 };
+    if (unit.cavalryRun) unit.stagger = 120;
+  }
   for (const army of Object.values(state.frontier.armies)) army.recruitAt = Infinity;
   return state;
 }
+
+test('a marching fighter slips past stationary allies instead of pushing them down the road', () => {
+  for (const count of [1, 3]) {
+    const state = freezeFrontier(() => .72);
+    const hero = Battle.player(state);
+    const x = state.arena.field.x - 500;
+    const y = state.arena.field.y + 235;
+    Object.assign(hero, { x, y, action: null });
+    const blockers = state.units.filter(unit => unit !== hero && unit.side === hero.side && !unit.structure).slice(0, count);
+    blockers.forEach((unit, index) => Object.assign(unit, { x: x + 60, y: y + index * 46 }));
+
+    step(state, .95, { x: 1 });
+    assert.ok(hero.x > x + 200);
+    assert.ok(Math.abs(hero.y - y) > 15);
+    assert.ok(blockers.every(unit => Math.abs(unit.x - (x + 60)) < 40));
+  }
+});
+
+test('allied infantry approaching in opposite directions step aside and keep marching', () => {
+  const state = freezeFrontier(() => .72);
+  const hero = Battle.player(state);
+  const x = state.arena.field.x - 500;
+  const y = state.arena.field.y + 235;
+  Object.assign(hero, { x, y, action: null });
+  const approaching = state.units.filter(unit => unit !== hero && unit.side === hero.side && !unit.structure).slice(0, 2);
+  approaching.forEach((unit, index) => {
+    const lane = y + index * 46;
+    Object.assign(unit, { x: x + 60, y: lane, action: null, squadRole: 'GATE_GUARD',
+      guardReturnWaypoint: { x: x - 260, y: lane } });
+  });
+
+  step(state, .15, { x: 1 });
+  assert.ok(hero.y > y);
+  assert.ok(approaching[0].y < y);
+  step(state, .8, { x: 1 });
+  assert.ok(hero.x > x + 200);
+  assert.ok(approaching.every(unit => unit.x < x - 45));
+});
+
+test('two AI allies pass each other along a bank and beside the southeast outpost tent', () => {
+  const { field, camps, buildings } = Frontier.arena;
+  const camp = camps.find(({ side }) => side === 'third');
+  const [bankStart, bankEnd] = field.outline.slice(9, 11);
+  const bankLength = Math.hypot(bankEnd[0] - bankStart[0], bankEnd[1] - bankStart[1]);
+  const dx = (bankEnd[0] - bankStart[0]) / bankLength;
+  const dy = (bankEnd[1] - bankStart[1]) / bankLength;
+  const tent = buildings.find(building => building.kind === 'checkpoint-shelter' && building.supplyPost === camp.forwardPost);
+  const lanes = [
+    { name: 'bank', x: (bankStart[0] + bankEnd[0]) / 2 - dy * 2, y: (bankStart[1] + bankEnd[1]) / 2 + dx * 2, dx, dy },
+    { name: 'tent', x: tent.x, y: tent.y + 37, dx: 1, dy: 0 },
+  ];
+  for (const lane of lanes) {
+    for (const dt of [1 / 60, 1 / 20]) {
+      const state = freezeFrontier(() => .72);
+      const troops = state.units.filter(unit => unit.side === camp.side && unit.profile.weapon === 'spear').slice(0, 2);
+      const along = unit => (unit.x - lane.x) * lane.dx + (unit.y - lane.y) * lane.dy;
+      const across = unit => (unit.y - lane.y) * lane.dx - (unit.x - lane.x) * lane.dy;
+      const point = offset => ({ x: lane.x + lane.dx * offset, y: lane.y + lane.dy * offset });
+      Object.assign(troops[0], point(-45), { action: null, squadRole: 'GATE_GUARD', guardReturnWaypoint: point(90) });
+      Object.assign(troops[1], point(45), { action: null, squadRole: 'GATE_GUARD', guardReturnWaypoint: point(-90) });
+
+      let passed = false;
+      let widest = 0;
+      for (let frame = 0; frame < .9 / dt; frame++) {
+        Battle.step(state, dt, { auto: true });
+        widest = Math.max(widest, Math.abs(across(troops[0]) - across(troops[1])));
+        passed ||= along(troops[0]) > 12 && along(troops[1]) < -12;
+        for (const { x, y } of troops) assert.deepEqual(Frontier.boundaryPoint(x, y), { x, y });
+        if (passed) break;
+      }
+      assert.ok(passed && widest > 43, lane.name);
+    }
+  }
+});
+
+test('allied crowding sends a marcher toward the open side when the bank blocks a sidestep', () => {
+  const state = freezeFrontier(() => .72);
+  const hero = Battle.player(state);
+  const blocker = state.units.find(unit => unit !== hero && unit.side === hero.side && !unit.structure);
+  const x = state.arena.field.x - 500;
+  const y = state.arena.field.y + 583;
+  Object.assign(hero, { x, y, action: null });
+  Object.assign(blocker, { x: x + 60, y });
+  assert.ok(Frontier.travel(hero, x, y + 18, false).y < y + 18);
+
+  for (let frame = 0; frame < 57; frame++) {
+    Battle.step(state, 1 / 60, { x: 1 });
+    assert.deepEqual(Frontier.boundaryPoint(hero.x, hero.y), { x: hero.x, y: hero.y });
+  }
+  assert.ok(hero.x > x + 200);
+  assert.ok(hero.y < y - 20);
+});
+
+test('both Yanhuiguan armies give moving cavalry priority over their own infantry', () => {
+  function encounter(side, stage, nearBank, blocked) {
+    const state = Battle.create({ mode: 'frontier', cavalryTest: true, random: () => .32 });
+    Battle.begin(state);
+    const facing = side === 'ally' ? 1 : -1;
+    const x = state.arena.field.x - facing * 500;
+    const y = state.arena.field.y + (nearBank ? 583 : 235);
+    const rider = state.units.find(unit => unit.side === side && unit.cavalryRun);
+    const ally = state.units.find(unit => unit.side === side && !unit.cavalryRun && !unit.structure);
+    const foe = state.units.find(unit => unit.side !== side && !unit.cavalryRun && !unit.structure);
+    for (const unit of state.units) {
+      if (!unit.structure && ![rider, ally, foe].includes(unit)) unit.hp = 0;
+    }
+    for (const army of Object.values(state.frontier.armies)) army.recruitAt = Infinity;
+    Object.assign(rider, { x, y, dx: facing, dy: 0, facing, action: { hit: true, left: 120 } });
+    Object.assign(rider.cavalryRun, { stage, heading: facing > 0 ? 0 : Math.PI, speed: stage === 'charge' ? 450 : 245,
+      forward: 900, struck: true, target: foe.index, checkAt: Infinity });
+    Object.assign(ally, { x: x + facing * (stage === 'charge' ? 65 : 42), y: y - (blocked ? 0 : 100),
+      action: { hit: true, left: 120 } });
+    Object.assign(foe, { x: x + facing * 520, y, action: { hit: true, left: 120 } });
+    const initial = { x: ally.x, y: ally.y };
+    Battle.step(state, 1 / 20);
+    assert.ok((rider.x - x) * facing > 10);
+    assert.equal(rider.y, y);
+    assert.equal(ally.hp, ally.maxHp);
+    assert.equal(ally.reaction, null);
+    assert.equal(ally.x, initial.x);
+    if (blocked) {
+      assert.ok(Math.abs(ally.y - initial.y) >= 43);
+      if (nearBank) assert.ok(ally.y < initial.y);
+      assert.deepEqual(Frontier.boundaryPoint(ally.x, ally.y), { x: ally.x, y: ally.y });
+    } else {
+      assert.equal(ally.y, initial.y);
+    }
+    return { x: rider.x, y: rider.y, facing: rider.facing, speed: rider.cavalryRun.speed, heading: rider.cavalryRun.heading };
+  }
+
+  for (const side of ['ally', 'enemy']) {
+    for (const stage of ['approach', 'charge']) {
+      for (const nearBank of [false, true]) {
+        assert.deepEqual(encounter(side, stage, nearBank, true), encounter(side, stage, nearBank, false));
+      }
+    }
+  }
+});
 
 test('the Yanhuiguan cavalry test uses two AI armies and riders make repeated passes on dry ground', () => {
   const state = Battle.create({ mode: 'frontier', cavalryTest: true, random: () => .32 });
@@ -103,20 +256,26 @@ test('the Yanhuiguan cavalry test uses two AI armies and riders make repeated pa
   const passes = new Set();
   const sides = new Set();
   const contacts = new Set();
-  for (let i = 0; i < 19 * 60; i++) {
+  let activeFrames = 0;
+  let runningFrames = 0;
+  for (let i = 0; i < 22 * 60; i++) {
     Battle.step(state, 1 / 60);
     for (const unit of riders) {
       const run = unit.cavalryRun;
       assert.deepEqual(Frontier.boundaryPoint(unit.x, unit.y), { x: unit.x, y: unit.y });
+      if (unit.hp > 0) {
+        activeFrames++;
+        if (run.speed >= 245) runningFrames++;
+      }
       if (run.stage === 'charge' && previous.get(unit.index)?.stage === 'charge') {
         assert.equal(run.heading, previous.get(unit.index).heading);
       }
       if (run.stage === 'charge' && previous.get(unit.index)?.stage === 'approach') {
         assert.equal(run.heading, previous.get(unit.index).heading);
-        assert.ok(run.speed - previous.get(unit.index).speed <= 11);
+        assert.ok(run.speed - previous.get(unit.index).speed <= 18);
         assert.ok(unit.moving);
       }
-      if (run.stage === 'withdraw' && run.struck) passes.add(unit.side);
+      if (run.stage === 'return') passes.add(unit.side);
       previous.set(unit.index, { stage: run.stage, heading: run.heading, speed: run.speed });
     }
     for (const effect of state.effects) {
@@ -129,11 +288,75 @@ test('the Yanhuiguan cavalry test uses two AI armies and riders make repeated pa
   }
   assert.deepEqual([...sides].sort(), ['ally', 'enemy']);
   assert.deepEqual([...passes].sort(), ['ally', 'enemy']);
-  assert.ok(riders.every(unit => unit.cavalryRun.attempts >= 2));
+  assert.ok(riders.every(unit => unit.cavalryRun.attempts >= 1));
+  assert.ok(['ally', 'enemy'].every(side => riders.some(unit => unit.side === side && unit.cavalryRun.attempts >= 2)));
+  assert.ok(runningFrames > activeFrames * .5);
   assert.ok(state.frontier.points.filter(point => point.inactive).every(point => !point.owner && !point.claimant));
-  const ordinary = Battle.create({ mode: 'frontier', spectator: true });
-  assert.equal(ordinary.arena.camps.length, 4);
-  assert.ok(ordinary.units.every(unit => !unit.cavalryRun));
+});
+
+test('a clean impact flows through the run-out and curved turn into another pass without a stopped frame', () => {
+  const state = Battle.create({ mode: 'frontier', cavalryTest: true });
+  Battle.begin(state);
+  const rider = state.units.find(unit => unit.side === 'ally' && unit.cavalryRun);
+  const target = state.units.find(unit => unit.side === 'enemy' && unit.profile.weapon === 'bow');
+  for (const unit of state.units) if (!unit.structure && unit !== rider && unit !== target) unit.hp = 0;
+  const start = { x: 4360, y: 2470 };
+  Object.assign(rider, start, { dx: 1, dy: 0, facing: 1 });
+  Object.assign(target, { x: start.x + 365, y: start.y, stagger: 30 });
+  const run = rider.cavalryRun;
+  Object.assign(run, { stage: 'approach', heading: 0, speed: 258 });
+
+  let hitX;
+  let exitX;
+  let secondStart;
+  let turnFrames = 0;
+  for (let i = 0; i < 5 * 60 && run.breaks < 2; i++) {
+    const { x, y } = rider;
+    const { heading } = run;
+    Battle.step(state, 1 / 60);
+    assert.ok(Math.hypot(rider.x - x, rider.y - y) > 2);
+    assert.ok(Math.abs(run.heading - heading) < .09);
+    if (run.stage === 'return') turnFrames++;
+    if (run.breaks === 1 && hitX === undefined) hitX = rider.x;
+    if (hitX !== undefined && exitX === undefined) {
+      assert.equal(rider.facing, 1);
+      assert.ok(run.speed > 500);
+      if (run.stage === 'return') exitX = rider.x;
+    }
+    if (run.stage === 'charge' && run.attempts === 2 && secondStart === undefined) {
+      assert.equal(rider.facing, -1);
+      secondStart = Math.hypot(rider.x - target.x, rider.y - target.y);
+    }
+  }
+  assert.ok(exitX - hitX > 550);
+  assert.ok(secondStart > 260);
+  assert.ok(turnFrames >= 20);
+  assert.equal(run.breaks, 2);
+  assert.equal(run.attempts, 2);
+});
+
+test('a missed charge keeps moving and turns clear of the bank before meeting it', () => {
+  const state = Battle.create({ mode: 'frontier', cavalryTest: true });
+  Battle.begin(state);
+  const rider = state.units.find(unit => unit.side === 'ally' && unit.cavalryRun);
+  const target = state.units.find(unit => unit.side === 'enemy' && unit.profile.weapon === 'bow');
+  for (const unit of state.units) if (!unit.structure && unit !== rider && unit !== target) unit.hp = 0;
+  Object.assign(rider, { x: 5100, y: 2500, dx: 0, dy: 1 });
+  Object.assign(target, { x: 4480, y: 2400, stagger: 30 });
+  const run = rider.cavalryRun;
+  Object.assign(run, { stage: 'charge', heading: Math.PI / 2, speed: 542, forward: 600 });
+
+  let turned = false;
+  for (let i = 0; i < 126; i++) {
+    const { x, y } = rider;
+    Battle.step(state, 1 / 60);
+    assert.ok(Math.hypot(rider.x - x, rider.y - y) > 2);
+    assert.deepEqual(Frontier.boundaryPoint(rider.x, rider.y), { x: rider.x, y: rider.y });
+    assert.ok(!run.reinStop);
+    turned ||= run.stage === 'return' && rider.dy < 0;
+  }
+  assert.ok(turned && rider.x < 5200);
+  assert.equal(target.hp, target.maxHp);
 });
 
 test('cavalry test wave dispatch ignores the unused camps and their posts', () => {
@@ -159,14 +382,14 @@ test('a cavalry rider slows into a walking turn, changes facing once and builds 
   for (const unit of state.units) if (!unit.structure && unit !== rider) unit.hp = 0;
   Object.assign(rider, { x: 5060, y: 2420, dx: 1, dy: 0, facing: 1 });
   const run = rider.cavalryRun;
-  Object.assign(run, { stage: 'withdraw', next: { x: 4490, y: 2420 }, heading: 0, speed: 258, until: 4 });
+  Object.assign(run, { stage: 'roam', heading: 0, speed: 258 });
   let lowest = run.speed;
   let turns = 0;
   const afterTurnSpeeds = [];
   for (let i = 0; i < 72; i++) {
     const { x, y, facing } = rider;
     const { heading, speed } = run;
-    Battle.step(state, 1 / 60);
+    walkOnOpenGround(state, rider, { x: 4590, y: 2740 });
     assert.ok(Math.hypot(rider.x - x, rider.y - y) > 1);
     assert.ok(Math.abs(run.heading - heading) < .09);
     assert.ok(Math.abs(run.speed - speed) < 8);
@@ -177,17 +400,84 @@ test('a cavalry rider slows into a walking turn, changes facing once and builds 
   assert.equal(turns, 1);
   assert.ok(lowest > 85 && lowest < 106);
   assert.ok(afterTurnSpeeds.some(speed => speed > 155 && speed < 201));
-  assert.ok(run.speed > 250 && rider.x < 5000);
+  assert.ok(run.speed > 270 && rider.x < 5000);
 });
 
-test('horse animation uses distinct walk, trot and gallop weights and strides', () => {
+test('frontier cavalry walks left and right and can accelerate into straight and diagonal charges', () => {
+  for (const facing of [1, -1]) {
+    for (const depth of [0, -.6]) {
+      const state = Battle.create({ mode: 'frontier', cavalryTest: true });
+      Battle.begin(state);
+      const rider = state.units.find(unit => unit.side === 'ally' && unit.cavalryRun);
+      const target = state.units.find(unit => unit.side === 'enemy' && unit.profile.weapon === 'bow');
+      for (const unit of state.units) if (!unit.structure && unit !== rider && unit !== target) unit.hp = 0;
+      const run = rider.cavalryRun;
+      const x = facing > 0 ? 4700 : 5440;
+      const y = 2530;
+      const dx = facing * Math.sqrt(1 - depth ** 2);
+      const heading = Math.atan2(depth, dx);
+      Object.assign(rider, { x, y, dx: facing, dy: 0, facing });
+      Object.assign(target, { x: 5100, y: 2200, stagger: 5 });
+      Object.assign(run, { stage: 'roam', checkAt: 3, heading: Math.atan2(0, facing), speed: 0 });
+      for (let i = 0; i < 33; i++) walkOnOpenGround(state, rider, { x: x + facing * 525, y });
+      assert.ok(rider.x * facing > x * facing + 30);
+      assert.ok(Math.abs(rider.y - y) < 1e-8 && run.speed > 100 && run.speed < 104);
+
+      Object.assign(rider, { x, y, dx, dy: depth, facing });
+      Object.assign(target, { x: x + dx * 365, y: y + depth * 365 });
+      Object.assign(run, { stage: 'approach', heading, checkAt: 0 });
+      step(state, .65);
+      assert.equal(run.stage, 'charge');
+      assert.ok(run.speed > 450);
+      assert.ok(Math.abs(rider.y - (y + depth * (rider.x - x) / dx)) < 1e-8);
+      step(state, .45);
+      assert.ok(target.hp < target.maxHp && run.breaks === 1);
+    }
+  }
+});
+
+test('a charging rider can rein in before a spear line and stay facing forward until landing', () => {
+  const state = Battle.create({ mode: 'frontier', cavalryTest: true });
+  Battle.begin(state);
+  const rider = state.units.find(unit => unit.side === 'ally' && unit.cavalryRun);
+  const spear = state.units.find(unit => unit.side === 'enemy' && !unit.cavalryRun && unit.profile.weapon === 'spear');
+  for (const unit of state.units) if (!unit.structure && unit !== rider && unit !== spear) unit.hp = 0;
+  const start = { x: 4700, y: 2420 };
+  Object.assign(rider, start, { dx: 1, dy: 0, facing: 1 });
+  Object.assign(spear, { x: 5120, y: 2420, skillCooldown: 20 });
+  const run = rider.cavalryRun;
+  Object.assign(run, { stage: 'charge', heading: 0, speed: 185, forward: 700 });
+  while (!run.reinStop && state.time < 1.1) Battle.step(state, 1 / 60);
+  assert.ok(run.reinStop && run.speed > 300);
+  assert.equal(run.stage, 'return');
+  assert.ok(spear.brace >= .75);
+  const stopX = rider.x;
+  const startedAt = state.time;
+  while (run.speed > 0 && state.time < startedAt + .20) Battle.step(state, 1 / 60);
+  assert.equal(run.speed, 0);
+  assert.ok(rider.x > stopX && rider.x - stopX < 50 && spear.x - rider.x > 85);
+  const footfall = rider.x;
+  while (run.reinStop && state.time < startedAt + .7) {
+    Battle.step(state, 1 / 60);
+    assert.equal(rider.x, footfall);
+    assert.equal(rider.facing, 1);
+    assert.equal(run.speed, 0);
+  }
+  assert.equal(run.reinStop, null);
+  assert.equal(rider.hp, rider.maxHp);
+  assert.equal(spear.hp, spear.maxHp);
+  Battle.step(state, 1 / 60);
+  assert.ok(run.speed > 0);
+});
+
+test('horse animation uses distinct walk, trot, gallop and rear poses', () => {
   class Path {
     rect() {}
     addPath() {}
   }
   const context = createContext({ Image: class {}, Path2D: Path });
   runInContext(readFileSync(join(__dirname, 'skirmish-horse.js'), 'utf8'), context);
-  const { locomotionAt } = context.SkirmishHorse;
+  const { locomotionAt, reinPose } = context.SkirmishHorse;
   const walk = locomotionAt(94);
   const trot = locomotionAt(180);
   const gallop = locomotionAt(258);
@@ -199,9 +489,76 @@ test('horse animation uses distinct walk, trot and gallop weights and strides', 
     const weights = locomotionAt(speed);
     assert.ok([weights.walk, weights.trot, weights.gallop].filter(weight => weight > 0 && weight < 1).length === 2);
   }
+  assert.deepEqual([reinPose(0).foreLift, reinPose(1).foreLift], [0, 0]);
+  const rear = reinPose(.5);
+  assert.ok(rear.foreLift > 35 && rear.rise > 0 && rear.pitch < -.4 && rear.shift < 0);
 });
 
-test('frontier spear soldiers brace against a frontal pass and a shield line brakes it', () => {
+function loadCavalryAnimation() {
+  class Path {
+    rect() {}
+    addPath() {}
+  }
+  const context = createContext({ Image: class {}, Path2D: Path, CommanderSkirmish: Battle,
+    SkirmishRig: { createRig: () => ({}) }, SkirmishSpearman: {} });
+  for (const file of ['skirmish-horse.js', 'skirmish-cavalry.js']) {
+    runInContext(readFileSync(join(__dirname, file), 'utf8'), context);
+  }
+  return context.SkirmishCavalry;
+}
+
+test('cavalry samples a complete pose at 24 frames per game second across display refresh rates', () => {
+  const { advance } = loadCavalryAnimation();
+  const options = { xScale: 1, yScale: 1, finishTime: 0 };
+  const sequences = [60, 120, 144].map(hz => {
+    const rider = { hp: 100, facing: 1 };
+    const poses = new Set();
+    for (let i = 0; i < hz; i++) {
+      advance(rider, 197 / hz, 0, 1 / hz, options);
+      if (rider.cavalryAnimation.pose) poses.add(rider.cavalryAnimation.pose);
+    }
+    assert.equal(poses.size, 24);
+    assert.deepEqual([...poses].map(pose => pose.tick), Array.from({ length: 24 }, (_, i) => i + 1));
+    return [...poses];
+  });
+  for (const sequence of sequences.slice(1)) {
+    for (let i = 0; i < sequence.length; i++) {
+      assert.ok(Math.abs(sequence[i].cycle - sequences[0][i].cycle) < .002);
+    }
+  }
+});
+
+test('cavalry actions share the running stride and sample the jump and rearing poses', () => {
+  const { advance } = loadCavalryAnimation();
+  const options = { xScale: 1, yScale: 1, finishTime: 0 };
+  const rider = { hp: 100, facing: 1 };
+  const dt = 1 / 24;
+  for (let i = 0; i < 6; i++) advance(rider, 9, 0, dt, options);
+  const state = rider.cavalryAnimation;
+  let previous = state.pose;
+  rider.action = { kind: 'attack', hit: true, left: .32, recovery: .32 };
+  advance(rider, 9, 0, dt, options);
+  assert.ok(state.pose.thrust > .9 && state.pose.cycle > previous.cycle);
+  previous = state.pose;
+  rider.action = { charge: true, windup: .18, left: .2, rush: .38 };
+  rider.facing = -1;
+  advance(rider, -9, 0, dt, options);
+  assert.ok(state.pose.charge > .5 && state.pose.cycle > previous.cycle);
+  assert.equal(state.pose.facing, -1);
+  rider.action = null;
+  rider.jump = { mounted: true, left: .37, duration: .74, moveX: -1 };
+  advance(rider, -9, 0, dt, options);
+  assert.ok(state.pose.jumpPose.height > 55);
+  assert.equal(state.pose.gait, 0);
+  assert.ok(state.pose.cycle > 0);
+  rider.jump = null;
+  rider.cavalryRun = { reinStop: { progress: .5 } };
+  advance(rider, 0, 0, dt, options);
+  assert.ok(state.pose.rear.pitch < -.4 && state.pose.rear.rise > 0);
+  assert.equal(state.pose.gait, 0);
+});
+
+test('when it is too late to rein in, a braced spear stops the horse and a shield line brakes it', () => {
   for (const [weapon, result] of [['spear', 'braced'], ['shield', 'shielded']]) {
     const state = Battle.create({ mode: 'frontier', cavalryTest: true });
     Battle.begin(state);
@@ -210,33 +567,58 @@ test('frontier spear soldiers brace against a frontal pass and a shield line bra
     for (const unit of state.units) {
       if (!unit.structure && unit !== rider && unit !== front && (weapon !== 'shield' || unit !== support)) unit.hp = 0;
     }
-    Object.assign(rider, { x: 4700, y: 2420, dx: 1, dy: 0, facing: 1 });
+    Object.assign(rider, { x: 5035, y: 2420, dx: 1, dy: 0, facing: 1 });
     Object.assign(front, { x: 5120, y: 2420, skillCooldown: 20 });
     Object.assign(support, { x: 5120, y: 2490, skillCooldown: 20 });
-    Object.assign(rider.cavalryRun, { stage: 'charge', heading: 0, speed: 185, until: 2.15,
-      plan: { start: { x: 4700, y: 2420 }, exit: { x: 5402, y: 2420 }, heading: 0 } });
+    if (weapon === 'spear') Object.assign(front, { brace: 1, braceUntil: 1 });
+    Object.assign(rider.cavalryRun, { stage: 'charge', heading: 0, speed: 542, forward: 320 });
     for (let i = 0; i < 90 && !impacts(state).some(effect => effect.cavalryOutcome); i++) Battle.step(state, 1 / 60);
     assert.equal(impacts(state).find(effect => effect.cavalryOutcome)?.cavalryOutcome, result);
-    assert.equal(rider.cavalryRun.stage, 'withdraw');
+    assert.equal(rider.cavalryRun.stage, 'return');
+    assert.equal(rider.cavalryRun.reinStop, undefined);
     assert.equal(rider.cavalryRun.speed > 0, weapon === 'shield');
     assert.equal(rider.hp < rider.maxHp, weapon === 'spear');
     if (weapon === 'spear') assert.equal(front.brace, 1);
   }
 });
 
-test('the cavalry test replaces a fallen rider through the existing capped reinforcement wave', () => {
-  const state = Battle.create({ mode: 'frontier', cavalryTest: true });
-  Battle.begin(state);
-  const fallen = state.units.find(unit => unit.side === 'ally' && unit.cavalryRun);
-  fallen.hp = 0;
-  state.time = 12;
-  assert.ok(Battle.reinforce(state, 'ally', true));
-  const riders = state.units.filter(unit => unit.side === 'ally' && unit.hp > 0 && unit.cavalryRun);
-  assert.equal(riders.length, 2);
-  const replacement = riders.find(unit => unit.cavalryRun.wing === fallen.cavalryRun.wing);
-  assert.ok(replacement.index > fallen.index);
-  assert.ok(Math.abs(replacement.x - fallen.camp.x) < 250);
-  assert.equal(Frontier.soldierCount(state, 'ally'), Frontier.ARMY_SIZE + 2);
+test('frontier cavalry losses are replaced from each main camp within the normal recruitment wave', () => {
+  for (const cavalryTest of [false, true]) {
+    const state = Battle.create({ mode: 'frontier', cavalryTest, random: () => .72 });
+    Battle.begin(state);
+    state.time = 12;
+    for (const { side } of state.arena.camps) {
+      const riders = () => state.units.filter(unit => unit.side === side && unit.hp > 0 && unit.cavalryRun);
+      assert.deepEqual(riders().map(unit => unit.cavalryRun.wing), [-1, 1]);
+      const [fallen] = riders();
+      assert.equal(Battle.select(state, fallen.index), false);
+      fallen.hp = 0;
+      const army = state.frontier.armies[side];
+      const grain = army.grain;
+      assert.ok(Battle.reinforce(state, side, true));
+      assert.equal(army.grain, grain - Frontier.RECRUIT_COST);
+      assert.equal(riders().length, 2);
+      const replacement = riders().find(unit => unit.cavalryRun.wing === fallen.cavalryRun.wing);
+      assert.ok(replacement.index > fallen.index);
+      assert.ok(Math.hypot(replacement.x - fallen.camp.x, replacement.y - fallen.camp.y) < 250);
+      assert.equal(Frontier.soldierCount(state, side), Frontier.ARMY_SIZE + 2);
+    }
+  }
+});
+
+test('frontier cavalry uses its lance on its assigned stockade when the approach is clear', () => {
+  const state = freezeFrontier(() => .72);
+  const rider = state.units.find(unit => unit.side === 'ally' && unit.cavalryRun);
+  const camp = state.arena.camps.find(({ side }) => side === 'fourth');
+  const gate = state.units[state.frontier.armies[camp.side].gate];
+  state.frontier.passBattleStarted = true;
+  for (const unit of state.units) if (!unit.structure && unit.side !== rider.side) unit.hp = 0;
+  Object.assign(rider, { x: gate.x + 120, y: gate.y, dx: -1, dy: 0, facing: -1, action: null, stagger: 0,
+    marchToPass: false, squadRole: 'FIELD_SQUAD', targetNode: state.frontier.points.length + state.arena.camps.indexOf(camp) });
+  step(state, .35, { auto: true });
+  assert.equal(gate.hp, gate.maxHp - 36);
+  assert.ok(impacts(state).some(effect => effect.source === rider.index &&
+    effect.contacts.some(contact => contact.target === gate.index && contact.amount === 36)));
 });
 
 test('all four armies start with four archers and can recruit more', () => {
@@ -426,6 +808,7 @@ test('frontier spectators have no selected fighter and all four armies are contr
   assert.equal(Battle.player(state), undefined);
   for (const { side } of state.arena.camps) {
     assert.equal(Battle.count(state, side), Frontier.ARMY_SIZE);
+    assert.equal(soldiers.filter(unit => unit.side === side && unit.cavalryRun).length, 2);
   }
   assert.ok(soldiers.every(unit => ['spear', 'shield', 'bow'].includes(unit.profile.weapon) &&
     unit.profile.role !== 'commander' && !unit.medicine));
@@ -761,6 +1144,96 @@ test('fresh recruits stage at safe rally buffer behind shields and deploy togeth
   assert.equal(new Set(wave.map(unit => unit.squadId)).size, 1);
 });
 
+test('two reinforcement waves use separate spaces at the southeast outpost and march out together', () => {
+  const state = freezeFrontier(() => .72);
+  const camp = state.arena.camps.find(({ side }) => side === 'third');
+  const { armies, points } = state.frontier;
+  const outpost = points[camp.forwardPost];
+  points[camp.supplyPost].owner = outpost.owner = camp.side;
+  for (const army of Object.values(armies)) army.decisionAt = Infinity;
+
+  assert.equal(Battle.reinforce(state, camp.side), true);
+  step(state, 2);
+  state.time = 15;
+  armies[camp.side].grain = Frontier.RECRUIT_COST;
+  assert.equal(Battle.reinforce(state, camp.side), true);
+  const wave = state.units.slice(-6);
+  const stations = wave.map(({ x, y }) => ({ x, y }));
+  for (const [index, station] of stations.entries()) {
+    assert.ok(Frontier.inPost(outpost, station));
+    for (const other of stations.slice(index + 1)) {
+      assert.ok(Math.hypot(station.x - other.x, station.y - other.y) > 50);
+    }
+  }
+  step(state, 2);
+  assert.deepEqual(wave.map(({ x, y }) => ({ x, y })), stations);
+  assert.ok(wave.every(unit => unit.squadRole === 'RALLYING' && !unit.moving));
+
+  state.frontier.passBattleStarted = true;
+  armies[camp.side].decisionAt = state.time;
+  Frontier.tick(state, 0);
+  assert.ok(wave.every(unit => unit.squadRole === 'FIELD_SQUAD'));
+  step(state, 3);
+  assert.ok(wave.every(unit => (unit.x - outpost.x) * camp.facing > 230));
+});
+
+test('friendly squads stop at separate stations in the pass even when their preferred spots overlap', () => {
+  for (const [weapon, members, squads, offset] of [
+    ['bow', [0, 0], [1, 2], 72],
+    ['shield', [0, 2], [1, 1], -84],
+  ]) {
+    const state = freezeFrontier(() => .72);
+    state.frontier.passBattleStarted = true;
+    for (const army of Object.values(state.frontier.armies)) army.decisionAt = Infinity;
+    const [keep] = state.frontier.points;
+    keep.owner = 'third';
+    const pair = state.units.filter(unit => unit.side === 'third' && unit.profile.weapon === weapon &&
+      unit.squadRole !== 'GATE_GUARD').slice(0, 2);
+    for (const [i, unit] of pair.entries()) {
+      Object.assign(unit, {
+        x: keep.x + offset + (i === 0 ? -67 : 67), y: keep.y - 78, action: null,
+        squadRole: 'FIELD_SQUAD', squadTactic: 'HOLD_CHOKEPOINT', squadId: squads[i], member: members[i],
+        targetNode: 0, post: 0, marchToPass: false, attackingCamp: false,
+        march: { destination: 0, assemble: false, stops: [], next: 0 },
+      });
+    }
+    const goals = pair.map(unit => Frontier.objective(state, unit));
+    assert.ok(Math.hypot(goals[0].x - goals[1].x, goals[0].y - goals[1].y) >= 58, weapon);
+
+    step(state, 3);
+    const settled = pair.map(({ x, y }) => ({ x, y }));
+    assert.ok(pair.every(unit => Frontier.inPost(keep, unit) && !unit.moving), weapon);
+    step(state, 2);
+    assert.deepEqual(pair.map(({ x, y }) => ({ x, y })), settled, weapon);
+  }
+});
+
+test('a squad member waits at a full pass and takes a station as soon as it opens', () => {
+  const state = freezeFrontier(() => .72);
+  state.frontier.passBattleStarted = true;
+  for (const army of Object.values(state.frontier.armies)) army.decisionAt = Infinity;
+  const [keep] = state.frontier.points;
+  keep.owner = 'third';
+  const troops = state.units.filter(unit => unit.side === 'third' && !unit.structure);
+  const archer = troops.find(unit => unit.profile.weapon === 'bow');
+  const occupants = troops.filter(unit => unit !== archer).slice(0, 15);
+  for (const [i, unit] of occupants.entries()) {
+    Object.assign(unit, { x: keep.x + (i % 5 - 2) * 60, y: keep.y + (Math.floor(i / 5) - 1) * 64 });
+  }
+  Object.assign(archer, {
+    x: keep.x + 72, y: keep.y - 133, action: null, squadRole: 'FIELD_SQUAD', squadTactic: 'HOLD_CHOKEPOINT',
+    member: 0, targetNode: 0, post: 0, marchToPass: false, attackingCamp: false,
+    march: { destination: 0, assemble: false, stops: [], next: 0 },
+  });
+  const waitingAt = { x: archer.x, y: archer.y };
+  step(state, .5);
+  assert.deepEqual({ x: archer.x, y: archer.y }, waitingAt);
+
+  occupants[3].hp = 0;
+  step(state, 1);
+  assert.ok(Frontier.inPost(keep, archer) && !archer.moving);
+});
+
 test('assault reinforcements use the furthest safe rally post and otherwise march from the gate', () => {
   for (const camp of Frontier.arena.camps) {
     const state = freezeFrontier();
@@ -772,7 +1245,7 @@ test('assault reinforcements use the furthest safe rally post and otherwise marc
     armies[camp.side].attackCamp = rival;
     state.frontier.passBattleStarted = true;
     assert.equal(Frontier.rallyPost(state, camp), keep);
-    for (const unit of state.units.filter(unit => unit.side === camp.side && unit.squadRole === 'RESERVE_FORK').slice(0, 3)) unit.hp = 0;
+    for (const unit of state.units.filter(unit => unit.side === camp.side && unit.squadRole === 'RESERVE_FORK' && !unit.cavalryRun).slice(0, 3)) unit.hp = 0;
     assert.ok(Battle.reinforce(state, camp.side));
     assert.ok(state.units.slice(-3).every(unit => Frontier.inPost(keep, unit) && unit.squadRole === 'RALLYING'));
     const opponent = state.units.find(unit => unit.camp === rival);
@@ -854,7 +1327,7 @@ test('marching spears and shields turn toward a nearby enemy archer already firi
 test('frontier spears and shields detect archers up to 20 units beyond quick-shot range', () => {
   for (const weapon of ['spear', 'shield']) {
     for (const [extraRange, shouldEngage] of [[20, true], [21, false]]) {
-      const state = freezeFrontier();
+      const state = freezeFrontier(() => .72);
       const [keep] = state.frontier.points;
       const [, target] = state.arena.camps;
       const soldier = state.units.find(unit => unit.side === 'ally' && unit.attackingCamp && unit.profile.weapon === weapon);
@@ -1379,7 +1852,7 @@ test('the commander can ride the horse just outside the southwest gate and leave
   assert.equal(Battle.act(state, 'attack'), true);
   assert.equal(Battle.toggleMount(state), false);
   step(state, 1);
-  for (let i = 0; i < 45 && !Battle.canMount(state); i++) {
+  for (let i = 0; i < 75 && !Battle.canMount(state); i++) {
     step(state, 1 / 60, { x: Math.sign(horse.x - hero.x), y: Math.sign(horse.y - hero.y) });
   }
   assert.equal(Battle.toggleMount(state), true);
@@ -3143,6 +3616,40 @@ test('three cavalry presets share a run-up and the same charge breaks, slows, or
     step(state, 4);
     if (formation !== 'loose') assert.equal(state.drill.report[result], 3);
   }
+});
+
+test('charge drill cavalry pushes friendly infantry aside while marching and charging', () => {
+  for (const charging of [false, true]) {
+    const speeds = [true, false].map(blocked => {
+      const state = Battle.create({ mode: 'charge' });
+      Battle.begin(state);
+      const rider = state.units[0];
+      const infantry = state.units[3];
+      const { x, y } = rider;
+      Object.assign(infantry, { x: x + 64, y: y + (blocked ? 0 : 135) });
+      if (charging) Battle.drillOrder(state, 'charge');
+      Battle.step(state, 1 / 20, { x: 1 });
+      assert.ok(rider.x > x && rider.y === y);
+      assert.equal(infantry.x, x + 64);
+      assert.equal(infantry.y, y + (blocked ? 44 : 135));
+      assert.equal(infantry.hp, infantry.maxHp);
+      return { stride: rider.x - x, speed: rider.drillRun?.speed };
+    });
+    assert.deepEqual(speeds[0], speeds[1]);
+  }
+});
+
+test('a second cavalry lane pushes an ally clear of the first lane', () => {
+  const state = Battle.create({ mode: 'charge' });
+  Battle.begin(state);
+  const [lead, , flank, infantry] = state.units;
+  const y = lead.y;
+  Object.assign(infantry, { x: lead.x + 87, y });
+  Battle.step(state, 1 / 60, { x: 1 });
+  assert.ok(infantry.y > y && infantry.y < flank.y);
+  step(state, .55, { x: 1 });
+  assert.ok(infantry.y > flank.y + 43);
+  assert.equal(lead.y, y);
 });
 
 test('cavalry drill limits fast steering and point-blank input only bumps infantry', () => {

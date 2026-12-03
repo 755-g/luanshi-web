@@ -459,7 +459,7 @@ async function renderInBrowser() {
     ctx.scale(scale, scale);
     if (mounted) {
       const grip = rig.reinGrip(fighter, false, gait, 0);
-      ctx.translate(0, SkirmishHorse.draw(ctx, fighter.horseCycle ?? .21, gait, Boolean(grip), null, null, grip));
+      ctx.translate(0, SkirmishHorse.draw(ctx, fighter.horseCycle ?? .21, gait, Boolean(grip), null, null, { grip }));
     }
     rig.draw(ctx, fighter, false, air, mounted, gait, 0);
     ctx.restore();
