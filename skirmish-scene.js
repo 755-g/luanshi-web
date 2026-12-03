@@ -1229,6 +1229,95 @@
     ctx.restore();
   }
 
+  const MOUNTED_SPEAR_ARCS = [
+    { from: -.73, to: 1, high: 108, low: 51, depth: .88, width: 20, duration: .21, join: .77 },
+    { from: -.79, to: 1, high: 78, low: 73, depth: .55, width: 22, duration: .23, join: .48 },
+    { from: -.78, to: .92, high: 155, low: 29, depth: .93, width: 31, duration: .29, join: .77 },
+  ];
+
+  function drawMountedSpearSweep(effect, age) {
+    const { shape, attackStage, dx } = effect;
+    const arc = MOUNTED_SPEAR_ARCS[attackStage - 1];
+    if (!arc || age >= arc.duration) return;
+    const life = 1 - age / arc.duration;
+    const fade = life ** 1.6 * (reducedMotion ? .60 : 1);
+    const tail = reducedMotion ? 0 : (1 - life) * .29;
+    const count = 24;
+    const edge = [];
+    const core = [];
+    const ribbon = [];
+    const facing = Math.sign(dx);
+    // Set the ellipse endpoints by their combat angles so the rear sweep
+    // can wrap past the rider without exceeding the flank it actually reaches.
+    const angleOnEllipse = angle => Math.atan2(shape.range * Math.sin(angle), shape.width * Math.cos(angle));
+    const start = angleOnEllipse(shape.angle * arc.from);
+    const end = angleOnEllipse(shape.angle * arc.to);
+    for (let i = 0; i <= count; i++) {
+      const u = i / count;
+      const t = tail + (1 - tail) * u;
+      const angle = start + (end - start) * t;
+      const x = Math.cos(angle) * facing * sx;
+      const y = Math.sin(angle) * sy * arc.depth;
+      const height = (arc.high + (arc.low - arc.high) * t ** 1.35) * spriteScale;
+      const weight = Math.sin(Math.PI * u) ** 1.18 * arc.width * (.65 + .35 * life);
+      edge.push([x * shape.range, y * shape.width - height]);
+      core.push([x * (shape.range - weight * .21), y * (shape.width - weight * .17) - height + weight * .17 * spriteScale]);
+      ribbon.push([x * (shape.range - weight), y * (shape.width - weight * .58) - height + weight * .66 * spriteScale]);
+    }
+
+    function band(inner, paint) {
+      ctx.beginPath();
+      ctx.moveTo(...edge[0]);
+      for (let i = 1; i <= count; i++) ctx.lineTo(...edge[i]);
+      for (let i = count; i >= 0; i--) ctx.lineTo(...inner[i]);
+      ctx.closePath();
+      ctx.fillStyle = paint;
+      ctx.fill();
+    }
+
+    ctx.save();
+    ctx.translate(effect.x * sx, effect.y * sy);
+    ctx.globalAlpha *= fade;
+    if (!reducedMotion) {
+      const scale = spriteScale * COMMANDER_SCALE;
+      const [spearX, spearY] = vanguardRig().mountedTip(attackStage);
+      const x = spearX * scale * facing;
+      const y = spearY * scale;
+      const [toX, toY] = ribbon[Math.round(count * arc.join)];
+      const bendX = x + (toX - x) * .60 + 12 * facing * spriteScale;
+      const bendY = y + (toY - y) * .15 - (attackStage === 2 ? 13 : 5) * spriteScale;
+      const strand = ctx.createLinearGradient(x, y, toX, toY);
+      strand.addColorStop(0, '#ffffffbb');
+      strand.addColorStop(.54, '#eaf4ff7f');
+      strand.addColorStop(1, '#edf6ff00');
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.quadraticCurveTo(bendX, bendY, toX, toY);
+      ctx.quadraticCurveTo(bendX - 17 * facing * spriteScale, bendY + 21 * spriteScale, x, y);
+      ctx.fillStyle = strand;
+      ctx.fill();
+    }
+    const glare = ctx.createLinearGradient(...edge[0], ...edge[count]);
+    glare.addColorStop(0, '#f2f8ff00');
+    glare.addColorStop(.23, '#eff6ff75');
+    glare.addColorStop(.64, '#f8fcffd6');
+    glare.addColorStop(1, '#ffffff38');
+    const cuttingEdge = ctx.createLinearGradient(...edge[0], ...edge[count]);
+    cuttingEdge.addColorStop(0, '#ffffff34');
+    cuttingEdge.addColorStop(.43, '#ffffffff');
+    cuttingEdge.addColorStop(.84, '#ffffffee');
+    cuttingEdge.addColorStop(1, '#ffffff50');
+    band(ribbon, glare);
+    band(core, cuttingEdge);
+    ctx.lineWidth = 1.15 * spriteScale;
+    ctx.strokeStyle = cuttingEdge;
+    ctx.beginPath();
+    ctx.moveTo(...edge[3]);
+    for (let i = 4; i < count - 1; i++) ctx.lineTo(...edge[i]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawImpact(effect) {
     const { shape } = effect;
     const source = battle.units[effect.source];
@@ -1238,9 +1327,9 @@
     const spearChop = !vanguard && spearAttack && effect.attackStage === 3;
     const progress = Math.max(0, Math.min(1, (effect.life - finishTime) / effect.duration));
     if (progress <= 0) return;
-    // The commander's sprite draws its own trail from the painted spear tip.
     if (vanguard) {
-      if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
+      if (effect.mounted) drawMountedSpearSweep(effect, effect.duration * (1 - progress));
+      else if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
       else if (shape.slam && !reducedMotion) {
         const facing = Math.abs(effect.dx) > .1 ? Math.sign(effect.dx) : source.facing;
         drawSlam(effect, progress, facing);
@@ -1652,19 +1741,21 @@
       const lean = .52 * arch * (1 + .45 * Math.cos(Math.PI * jumpProgress)) * energy;
       const horse = globalThis.SkirmishHorse;
       const horseGait = mounted && !reducedMotion ? (unit.gait ?? 0) * (1 - blend) : 0;
+      let pose = action?.hit && finishTime > 0
+        ? { ...unit, action: { ...action, left: Math.max(0, action.left - finishTime) } }
+        : unit;
       let horseOffset = 0;
       if (mounted) {
         const holdingReins = !action?.mounted && !unit.combo?.mounted;
         const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height } : null;
         const grip = holdingReins ? commanderSprite?.reinGrip(unit, reducedMotion, horseGait, lean) : null;
-        horseOffset = horse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump, null, { grip });
+        const farRider = commanderSprite?.drawFarLeg
+          ? () => commanderSprite.drawFarLeg(ctx, pose, reducedMotion, horseGait, lean) : null;
+        horseOffset = horse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump, null, { grip, farRider });
         ctx.translate(0, horseOffset);
       } else {
         ellipse(ctx, 0, 3, 30, 8, '#170e0ca8');
       }
-      let pose = action?.hit && finishTime > 0
-        ? { ...unit, action: { ...action, left: Math.max(0, action.left - finishTime) } }
-        : unit;
       let air = 0;
       if (unit.hp > 0 || unit.profile.commanderKey === 'vanguard') {
         if (unit.flourish && !reducedMotion) {
@@ -3413,10 +3504,13 @@
       const skill = effect.kind === 'skill';
       const commander = battle.units[effect.source].profile.commanderKey === 'vanguard' && effect.attackStage > 0;
       const heavy = shield || effect.attackStage === 3;
-      const pause = sweep ? .090 : wave ? .018 : aerial ? .066 : commander ? [.033, .047, .057, .074, .090][effect.attackStage - 1]
+      const mountedSpear = commander && effect.mounted;
+      const pause = sweep ? .090 : wave ? .018 : aerial ? .066 : mountedSpear ? [.034, .047, .078][effect.attackStage - 1]
+        : commander ? [.033, .047, .057, .074, .090][effect.attackStage - 1]
         : skill ? (shield ? .080 : .061) : heavy ? .047 : .031;
       const force = sweep ? (solid ? 12 : contact ? 7 : 3.4) : wave ? (solid ? 4.8 : 2)
-        : !solid ? (slam ? 3.2 : 2) : aerial ? 7.2 : commander ? [4, 4.8, 6, 8, 10][effect.attackStage - 1]
+        : !solid ? (slam ? 3.2 : 2) : aerial ? 7.2 : mountedSpear ? [4, 5.1, 8.7][effect.attackStage - 1]
+        : commander ? [4, 4.8, 6, 8, 10][effect.attackStage - 1]
         : skill ? (shield ? 9.5 : 7.5) : heavy ? 6 : 4.5;
       hitPause = Math.max(hitPause, solid ? pause : contact ? .023 : 0);
       if (!reducedMotion && force >= shake * (shakeTime / SHAKE_DURATION)) {

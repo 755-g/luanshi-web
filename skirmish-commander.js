@@ -58,6 +58,41 @@
     [174, 272, 368, 95], [173, 271, 380, 356], [176, 263], [220, 278, 357, 217],
   ]);
 
+  // Trace the far thigh and boot in each original cel. Both passes still use
+  // the same full sprite and saddle anchor, with the horse between the passes.
+  const riderLegs = [
+      [[223, 137], [239, 145], [252, 164], [242, 178], [231, 212], [238, 235], [283, 245], [300, 183], [293, 131]],
+      [[222, 134], [236, 144], [247, 160], [239, 172], [225, 211], [236, 233], [278, 245], [293, 180], [284, 128]],
+      [[228, 133], [243, 143], [253, 157], [240, 174], [224, 202], [226, 228], [264, 240], [284, 145], [270, 122]],
+      [[224, 120], [247, 124], [249, 141], [236, 153], [216, 168], [200, 182], [212, 187], [269, 169], [273, 122]],
+      [[218, 135], [237, 145], [251, 166], [239, 180], [224, 215], [233, 236], [275, 245], [292, 176], [291, 128]],
+      [[216, 137], [230, 146], [242, 165], [232, 178], [217, 215], [225, 236], [257, 245], [278, 176], [270, 126]],
+      [[207, 137], [222, 148], [231, 166], [220, 180], [206, 211], [216, 234], [243, 237], [253, 172], [240, 145]],
+      [[204, 139], [216, 151], [224, 166], [211, 179], [195, 210], [207, 228], [237, 244], [237, 180], [232, 153]],
+      [[218, 149], [229, 157], [233, 166], [211, 184], [200, 214], [210, 233], [245, 241], [260, 156]],
+      [[212, 136], [226, 147], [230, 160], [222, 174], [207, 212], [215, 232], [249, 243], [266, 171], [265, 128]],
+      [[195, 135], [211, 145], [218, 163], [210, 177], [195, 214], [202, 234], [239, 243], [251, 171], [244, 128]],
+      [[238, 137], [250, 146], [258, 161], [250, 174], [232, 215], [243, 235], [279, 243], [288, 173], [284, 131]],
+      [[222, 140], [238, 150], [252, 167], [243, 180], [229, 215], [235, 236], [272, 244], [292, 173], [288, 134]],
+      [[207, 137], [222, 149], [234, 163], [224, 178], [204, 216], [208, 234], [242, 244], [264, 171], [263, 125]],
+      [[204, 148], [216, 155], [223, 169], [214, 184], [201, 218], [208, 237], [239, 245], [255, 176], [248, 151]],
+      [[214, 136], [232, 147], [241, 166], [230, 181], [214, 215], [219, 236], [260, 246], [278, 176], [277, 128]],
+  ];
+  const linkedRiderLegs = [
+      [[198, 275], [226, 291], [237, 314], [221, 335], [202, 372], [207, 395], [245, 415], [278, 318], [268, 265]],
+      [[200, 268], [224, 285], [233, 313], [221, 335], [201, 373], [203, 390], [245, 415], [268, 313], [268, 259]],
+      [[212, 315], [211, 343], [187, 377], [191, 391], [205, 409], [224, 409], [219, 372], [238, 325]],
+      [[249, 336], [271, 333], [274, 353], [261, 374], [262, 393], [270, 410], [236, 410], [229, 362]],
+      [[189, 268], [220, 281], [234, 303], [222, 324], [198, 365], [199, 386], [233, 411], [274, 308], [263, 256]],
+      [[208, 284], [219, 298], [208, 320], [189, 357], [188, 374], [207, 396], [233, 397], [240, 299]],
+      [[235, 263], [257, 278], [262, 302], [251, 313], [231, 313], [235, 337], [239, 346], [226, 363], [226, 387], [259, 401], [286, 325], [305, 268]],
+      [[257, 275], [276, 299], [275, 320], [263, 342], [243, 369], [249, 396], [286, 414], [323, 322], [313, 265]],
+  ];
+  const farLegs = new Map([
+    ...rider.map((frame, i) => [frame, riderLegs[i]]),
+    ...riderLink.map((frame, i) => [frame, linkedRiderLegs[i]]),
+  ]);
+
   // Windup and follow-through sample their own normalized clocks. Contact
   // always plays when the rules release the strike, including held combos and AI.
   const swings = [
@@ -73,17 +108,26 @@
   const aerial = { wind: [[0, b[8]], [.29, link[7]], [.58, b[9]]], contact: b[10],
     follow: [[.32, b[11]], [.76, ground[0]]], from: link[7], bend: -22, heavy: true };
   const mountedSwings = [
-    { wind: [[0, rider[4]], [.26, riderLink[0]], [.51, rider[5]], [.77, riderLink[1]]],
-      contact: rider[6], follow: [[.43, rider[7]]], from: rider[5], bend: -26 },
-    { wind: [[0, rider[8]], [.46, rider[9]]], contact: rider[10],
-      follow: [[.32, riderLink[2]], [.59, riderLink[3]], [.83, rider[11]]], from: rider[8], bend: 24 },
-    { wind: [[0, rider[12]], [.31, rider[13]], [.74, riderLink[4]]], contact: rider[14],
-      follow: [[.23, riderLink[5]], [.60, rider[15]], [.84, rider[0]]], from: rider[13], bend: -25, heavy: true },
+    { wind: [[0, rider[4]], [.26, riderLink[0]], [.57, rider[5]], [.84, riderLink[1]]],
+      contact: rider[6], follow: [[.55, rider[7]]], pitch: .10 },
+    { wind: [[0, rider[8]], [.53, rider[9]]], contact: rider[10],
+      follow: [[.28, riderLink[2]], [.53, riderLink[3]], [.78, rider[11]]], pitch: .045 },
+    { wind: [[0, rider[12]], [.22, rider[13]], [.80, riderLink[4]]], contact: rider[14],
+      follow: [[.28, riderLink[5]], [.67, rider[15]], [.88, rider[0]]], pitch: .16 },
   ];
 
   const fraction = (left, duration) => Math.max(0, Math.min(1, 1 - left / duration));
   const cycle = phase => phase - Math.floor(phase);
   const sample = (frames, t) => frames.findLast(([mark]) => t >= mark)?.[1];
+
+  function saddlePitch(track, action) {
+    if (action.hit) {
+      const recovery = fraction(action.left, action.recovery);
+      return track.pitch * (1 - recovery ** 2);
+    }
+    const windup = fraction(action.left, action.windup);
+    return track.pitch * (windup ** 7 - .46 * Math.sin(Math.PI * windup));
+  }
 
   function comboFrame(combo, tracks) {
     return combo?.left > .17 ? tracks[combo.stage - 2]?.follow.at(-1)[1] : null;
@@ -121,6 +165,7 @@
       : action?.aerial ? aerial : action?.kind === 'skill' ? skill : swings[stage - 1];
     if (track) {
       const pose = swingFrame(track, action, reducedMotion);
+      if (mounted && !reducedMotion) pose.pitch = saddlePitch(track, action);
       if (track === swings[3] && pose.progress > .18 && !reducedMotion) {
         pose.lift = 40 * Math.sin(Math.PI * (pose.progress - .18) / .82);
       }
@@ -175,6 +220,24 @@
       return art;
     });
 
+    const legMasks = new Map();
+    function legMask(frame) {
+      if (legMasks.has(frame)) return legMasks.get(frame);
+      const far = new Path2D();
+      for (const [index, [x, y]] of farLegs.get(frame).entries()) {
+        const px = frame.x + (x + 64) / frame.scale;
+        const py = frame.y + (y + 8) / frame.scale;
+        if (index === 0) far.moveTo(px, py);
+        else far.lineTo(px, py);
+      }
+      far.closePath();
+      const near = new Path2D(far);
+      near.rect(frame.x, frame.y, frame.crop[2] / frame.scale, frame.crop[3] / frame.scale);
+      const mask = { near, far };
+      legMasks.set(frame, mask);
+      return mask;
+    }
+
     const saddle = () => globalThis.SkirmishHorse.saddle;
     const tilt = (reducedMotion, horseGait, jumpLean) => reducedMotion ? 0 : .035 * horseGait + .20 * jumpLean;
 
@@ -189,8 +252,8 @@
         y: seat.y + x * Math.sin(angle) + y * Math.cos(angle) };
     }
 
-    function draw(ctx, unit, reducedMotion, elevation = 0, mounted = false, horseGait = 0, jumpLean = 0) {
-      const { frame, lift = 0, trail, age, recoil = 0 } =
+    function draw(ctx, unit, reducedMotion, elevation = 0, mounted = false, horseGait = 0, jumpLean = 0, behindHorse = false) {
+      const { frame, lift = 0, trail, age, recoil = 0, pitch = 0 } =
         selectFrame(unit, reducedMotion, mounted, horseGait, performance.now() / 1000);
       const air = elevation + lift;
       const image = images[frame.sheet];
@@ -200,22 +263,38 @@
       if (mounted) {
         const seat = saddle();
         ctx.translate(seat.x, seat.y - air);
-        ctx.rotate(tilt(reducedMotion, horseGait, jumpLean));
+        ctx.rotate(tilt(reducedMotion, horseGait, jumpLean) + pitch);
       } else {
         ctx.translate(reducedMotion ? 0 : -4 * recoil, -air);
       }
-      if (trail && !reducedMotion) trace(ctx, trail, age);
-      if (unit.flash > 0) ctx.filter = 'brightness(1.28)';
+      if (!mounted && trail && !reducedMotion) trace(ctx, trail, age);
+      if (mounted) {
+        const mask = legMask(frame);
+        ctx.clip(behindHorse ? mask.far : mask.near, 'evenodd');
+      }
+      if (behindHorse) ctx.filter = unit.flash > 0 ? 'brightness(.98)' : 'brightness(.76)';
+      else if (unit.flash > 0) ctx.filter = 'brightness(1.28)';
       ctx.drawImage(image, ...frame.crop, frame.x, frame.y, width / frame.scale, height / frame.scale);
       ctx.restore();
       return air;
+    }
+
+    function drawFarLeg(ctx, unit, reducedMotion, horseGait, jumpLean) {
+      draw(ctx, unit, reducedMotion, 0, true, horseGait, jumpLean, true);
     }
 
     function slamPoint(diving) {
       return (diving ? aerial : swings[3]).contact.point[0];
     }
 
-    return { draw, reinGrip, strideLength: STRIDE_LENGTH, slamPoint };
+    function mountedTip(stage) {
+      const { contact, pitch } = mountedSwings[stage - 1];
+      const [x, y] = contact.point;
+      const seat = saddle();
+      return [seat.x + x * Math.cos(pitch) - y * Math.sin(pitch), seat.y + x * Math.sin(pitch) + y * Math.cos(pitch)];
+    }
+
+    return { draw, drawFarLeg, reinGrip, strideLength: STRIDE_LENGTH, slamPoint, mountedTip };
   }
 
   globalThis.SkirmishCommander = { create };

@@ -258,7 +258,8 @@
     ctx.restore();
   }
 
-  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null, { rear = null, rider = null, grip = null } = {}) {
+  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null,
+    { rear = null, rider = null, farRider = null, grip = null } = {}) {
     if (!artwork.naturalWidth) return -(jump?.height || 0);
     const phase = cycle % 1;
     const bodyPose = poseAt(bodyStride, phase);
@@ -278,6 +279,7 @@
     }
     ctx.save();
     ctx.translate(rear?.shift || 0, -elevation);
+    farRider?.();
     ctx.save();
     ctx.translate(SADDLE_X, SADDLE_Y);
     ctx.rotate(pitch);
