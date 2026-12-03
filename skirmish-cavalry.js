@@ -207,8 +207,9 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(FRAME_SCALE, 0, 0, FRAME_SCALE, FRAME_LEFT * FRAME_SCALE, FRAME_TOP * FRAME_SCALE);
     let height = 151;
-    const offset = horse.draw(ctx, pose.cycle, pose.gait, false, pose.jumpPose, pose.locomotion, pose.rear,
-      saddle => { height = drawRider(ctx, pose, saddle); });
+    const offset = horse.draw(ctx, pose.cycle, pose.gait, false, pose.jumpPose, pose.locomotion, {
+      rear: pose.rear, rider: saddle => { height = drawRider(ctx, pose, saddle); },
+    });
     surface.height = height - offset + 8;
     surface.pose = pose;
     return surface;

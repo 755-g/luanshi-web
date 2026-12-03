@@ -46,6 +46,9 @@
         <p id="skirmish-description">点青方武将卡或按 1 / 2 切换操控</p>
         <div class="training-loadout">
           <label>战场<select id="skirmish-arena"><option value="plain">落日原</option><option value="ford">苇渡滩</option></select></label>
+          <label hidden>阵营领军<select id="skirmish-lineup"><option value="standard">常规 2v2</option><option value="ally">青玉主将领衔</option><option value="both">双雄 2v2</option></select></label>
+          <label hidden>出战主将<select id="skirmish-commander-player"><option value="vanguard">白袍小将</option><option value="tactician">青衫剑帅</option></select></label>
+          <label hidden>赤旗主将<select id="skirmish-commander-opponent"><option value="tactician">青衫剑帅</option><option value="vanguard">白袍小将</option></select></label>
           <label hidden>我方<select id="training-player"><option value="spear">长枪</option><option value="shield">刀盾</option></select></label>
           <label hidden>对手<select id="training-opponent"><option value="shield">刀盾</option><option value="spear">长枪</option></select></label>
           <label hidden>阵型<select id="charge-formation"><option value="loose">散兵</option><option value="shield">密集盾阵</option><option value="spear">架枪阵</option></select></label>
@@ -65,15 +68,16 @@
       <div class="skirmish-control-info">
         <b id="skirmish-selected"></b>
         <span><kbd>WASD</kbd> / <kbd>方向键</kbd> <span id="skirmish-move-label">移动</span> <span id="skirmish-mount-hint" hidden><kbd>E</kbd> <span>上下马</span></span></span>
-        <span id="skirmish-jump-hint" hidden><kbd>Space</kbd> 跳跃 · 空中 <kbd>J</kbd> 下劈</span>
+        <span id="skirmish-jump-hint" hidden><kbd>Space</kbd> 跳跃 · 空中 <kbd>J</kbd> <span>下劈</span></span>
         <span id="skirmish-horse-jump-hint" hidden><kbd>Space</kbd> 骑马跳跃</span>
-        <span id="skirmish-flourish-hint" hidden><kbd>L</kbd> 长按摇枪花</span>
+        <span id="skirmish-flourish-hint" hidden><kbd>L</kbd> <span>长按摇枪花</span></span>
         <span id="frontier-spectator-hint" hidden>鼠标左键拖动战场 · 点击小地图跳转 · <kbd>M</kbd> 全图</span>
       </div>
       <div class="command-actions">
         <button class="command-button" id="skirmish-attack" type="button"><kbd>J</kbd><span><b>普攻</b><small>按住 J 或补按接招</small></span><output></output></button>
         <button class="command-button skirmish-skill" id="skirmish-skill" type="button"><kbd>K</kbd><span><b></b><small></small></span><output></output></button>
         <button class="command-button" id="skirmish-dash" type="button"><kbd>左 Shift</kbd><span><b>闪避</b><small>快速位移</small></span><output></output></button>
+        <button class="command-button skirmish-banner" id="skirmish-banner" type="button" hidden><kbd>L</kbd><span><b>扬旗督战</b><small>短按举旗 / 长按连弩</small></span><output></output></button>
         <button class="command-button skirmish-medicine" id="skirmish-medicine" type="button" hidden><kbd>H</kbd><span><b>伤药</b><small>包扎恢复 25% 生命</small></span><output></output></button>
       </div>
       <div class="command-actions charge-actions" hidden>
@@ -94,6 +98,7 @@
   <script src="./skirmish-shieldman.js"></script>
   <script src="./skirmish-archer.js"></script>
   <script src="./skirmish-commander.js"></script>
+  <script src="./skirmish-tactician.js"></script>
   <script src="./skirmish-horse.js"></script>
   <script src="./skirmish-cavalry.js"></script>
   <script src="./skirmish-scene.js"></script>

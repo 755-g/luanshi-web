@@ -77,7 +77,24 @@
     return Math.max(start, Math.min(end, time));
   }
 
-  const api = { NAME, attacks: Object.freeze(attacks), poseAt, progress };
+  const tactician = Object.freeze({
+    NAME: '马背轻剑三掠',
+    attacks: Object.freeze([
+      { windup: .12, recovery: .11,
+        shape: { name: '掠鞍斩', type: 'cleave', range: 151, width: 69, angle: 1.10,
+          damage: 52, knock: 64, stagger: .25, color: '#a8f2d8' } },
+      { windup: .15, recovery: .13,
+        shape: { name: '回锋护骑', type: 'cleave', range: 158, width: 84, angle: 1.34,
+          damage: 64, knock: 96, stagger: .30, color: '#a8f2d8' } },
+      { windup: .22, recovery: .21,
+        shape: { name: '驰剑飞虹', type: 'cleave', range: 171, width: 78, angle: 1.18,
+          damage: 92, knock: 156, stagger: .42, color: '#c6ffed',
+          wave: { name: '马背剑气', type: 'sword_wave', range: 260, width: 49, speed: 920,
+            damage: 64, knock: 116, stagger: .26, structureScale: .55, stopOnGuard: true, color: '#a8f2d8' } } },
+    ]),
+  });
+
+  const api = { NAME, attacks: Object.freeze(attacks), poseAt, progress, tactician };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.SkirmishMountedCombo = api;
 })();

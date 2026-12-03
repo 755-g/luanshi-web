@@ -258,7 +258,7 @@
     ctx.restore();
   }
 
-  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null, rear = null, rider = null) {
+  function draw(ctx, cycle = 0, gait = 0, mounted = false, jump = null, locomotion = null, { rear = null, rider = null, grip = null } = {}) {
     if (!artwork.naturalWidth) return -(jump?.height || 0);
     const phase = cycle % 1;
     const bodyPose = poseAt(bodyStride, phase);
@@ -310,7 +310,7 @@
         rider({ saddle: onHorse(0, 0), stirrup: onHorse(3, 37), bit, pitch });
       } else {
         const lean = .22 + .32 * effort + (jump?.lean || 0) + (rear?.lean || 0);
-        drawReins(ctx, bit, { x: SADDLE_X + 27 * Math.cos(lean) + 12 * Math.sin(lean),
+        drawReins(ctx, bit, grip ?? { x: SADDLE_X + 27 * Math.cos(lean) + 12 * Math.sin(lean),
           y: SADDLE_Y + 27 * Math.sin(lean) - 12 * Math.cos(lean) });
       }
     }
@@ -331,5 +331,6 @@
   }
 
   globalThis.SkirmishHorse = { draw, drawReins, drawHoofDust, hoofContact, strideLength: STRIDE_LENGTH, locomotionAt, reinPose,
+    saddle: Object.freeze({ x: SADDLE_X, y: SADDLE_Y }),
     ready: () => Boolean(artwork.naturalWidth) };
 })();

@@ -463,7 +463,7 @@
       return windupPose(action, 1 - action.left / action.windup);
     }
 
-    function drawTorso(ctx, pose, view) {
+    function drawTorso(ctx, pose, view, accent) {
       let sprite = originalTorso;
       let mirror = view < 0;
       let widthScale = .44 + .56 * Math.abs(view);
@@ -480,6 +480,21 @@
       ctx.drawImage(sprite === originalTorso ? upper : turnArt, x, y, width, height,
         x - waist[0], y - waist[1], width, height);
       ctx.restore();
+      if (accent) {
+        const edge = 10 * widthScale;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-edge, -8);
+        ctx.quadraticCurveTo(0, -4, edge, -8);
+        ctx.strokeStyle = accent.dark;
+        ctx.lineWidth = 5;
+        ctx.stroke();
+        ctx.strokeStyle = accent.color;
+        ctx.lineWidth = 2.8;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     function drawTrail(ctx, action, phase, gait, facing) {
@@ -575,7 +590,7 @@
         shape.heavy ? .50 : .33, opacity);
     }
 
-    function draw(ctx, unit, reducedMotion, elevation = 0, mounted = false, horseGait = 0, jumpLean = 0) {
+    function draw(ctx, unit, reducedMotion, elevation = 0, mounted = false, horseGait = 0, jumpLean = 0, accent) {
       if (!atlas.naturalWidth || !carry.naturalWidth || !upper.naturalWidth) return 0;
       const { phase = 0, gait: movementGait = 0, action, combo, jump, flourish, flourishExit, flourishRecoil = 0, facing: stanceFacing } = unit;
       const facing = action?.dx ?? stanceFacing;
@@ -637,7 +652,7 @@
       leg(ctx, { x: 4, y: 0 }, ankle(cycle, false), false);
       drawArm(ctx, far);
       if (!farHandOnSpear) drawHand(ctx, far);
-      drawTorso(ctx, pose, view);
+      drawTorso(ctx, pose, view, accent);
       drawArm(ctx, near);
       ctx.restore();
 
