@@ -1992,6 +1992,7 @@ test('holding attack rides through all three cuts, with only the return sweep re
   }
   const cuts = [...seen.values()];
   assert.deepEqual(cuts.map(cut => cut.attackStage), [1, 2, 3]);
+  assert.ok(cuts.every(cut => cut.mounted === true));
   assert.deepEqual(cuts.map(cut => cut.contacts.map(({ target }) => target)), [
     [front.index], [front.index, flank.index], [front.index],
   ]);
@@ -2006,7 +2007,11 @@ test('a buffered tap links two mounted chops and then lets the rider recover', (
   step(state, .12);
   assert.equal(Battle.act(state, 'attack'), true);
   assert.equal(Battle.act(state, 'skill'), false);
-  step(state, 1.15);
+  step(state, .27);
+  const [miss] = impacts(state);
+  assert.equal(miss.mounted, true);
+  assert.equal(miss.hits, 0);
+  step(state, .88);
   assert.equal(state.impactId, 2);
   assert.equal(hero.action, null);
   assert.equal(hero.combo, null);

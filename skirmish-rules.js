@@ -1414,7 +1414,8 @@
         : action.kind === 'skill' ? .46 : action.attackStage >= 3 || action.aerial ? .30 : .24;
       state.effects.push({ type: 'impact', id: ++state.impactId, source: unit.index, kind: action.kind,
         weapon: unit.profile.weapon, attackStage: action.attackStage,
-        hits: contacts.length, contacts, ...(immediateWave ? { waveReleased: true } : {}),
+        hits: contacts.length, contacts, ...(action.mounted ? { mounted: true } : {}),
+        ...(immediateWave ? { waveReleased: true } : {}),
         shape, x: action.x, y: action.y, dx: action.dx, dy: action.dy, life: duration, duration });
     }
   }
