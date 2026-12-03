@@ -1159,7 +1159,7 @@
   }
 
   function drawSlam(effect, progress, facing) {
-    const tipX = vanguardRig().slamPoint(facing);
+    const tipX = vanguardRig().slamPoint(effect.shape.aerial);
     const scale = spriteScale * COMMANDER_SCALE;
     const age = 1 - progress;
     const radius = 16 + 46 * age;
@@ -1238,7 +1238,7 @@
     const spearChop = !vanguard && spearAttack && effect.attackStage === 3;
     const progress = Math.max(0, Math.min(1, (effect.life - finishTime) / effect.duration));
     if (progress <= 0) return;
-    // The commander rig draws its own trail from the animated spear tip.
+    // The commander's sprite draws its own trail from the painted spear tip.
     if (vanguard) {
       if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
       else if (shape.slam && !reducedMotion) {
@@ -1639,6 +1639,7 @@
       return labelHeight * COMMANDER_SCALE;
     }
     if (unit.profile.role === 'commander') {
+      const commanderSprite = unit.profile.commanderKey === 'tactician' ? tacticianRig : vanguardRig();
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
       ctx.translate(x, y);
@@ -1655,8 +1656,7 @@
       if (mounted) {
         const holdingReins = !action?.mounted && !unit.combo?.mounted;
         const jump = unit.jump?.mounted ? { progress: jumpProgress, blend, lean, energy, height } : null;
-        const grip = holdingReins && unit.profile.commanderKey === 'tactician'
-          ? tacticianRig?.reinGrip(unit, reducedMotion, horseGait, lean) : null;
+        const grip = holdingReins ? commanderSprite?.reinGrip(unit, reducedMotion, horseGait, lean) : null;
         horseOffset = horse.draw(ctx, unit.horseCycle || 0, horseGait, holdingReins, jump, null, { grip });
         ctx.translate(0, horseOffset);
       } else {
@@ -1666,7 +1666,7 @@
         ? { ...unit, action: { ...action, left: Math.max(0, action.left - finishTime) } }
         : unit;
       let air = 0;
-      if (unit.hp > 0) {
+      if (unit.hp > 0 || unit.profile.commanderKey === 'vanguard') {
         if (unit.flourish && !reducedMotion) {
           const clash = battle.effects.findLast(effect => effect.type === 'impact' &&
             effect.contacts.some(contact => contact.target === unit.index && contact.flourishBlock));
@@ -1676,8 +1676,7 @@
           }
         }
         air = unit.profile.commanderKey === 'tactician' ? drawTactician(pose, mounted ? 0 : height, mounted, horseGait, lean)
-          : vanguardRig().draw(ctx, pose, reducedMotion, mounted ? 0 : height, mounted, horseGait, lean,
-            frontierMode ? sides[unit.side] : undefined);
+          : commanderSprite.draw(ctx, pose, reducedMotion, mounted ? 0 : height, mounted, horseGait, lean);
       }
       ctx.restore();
       return (mounted ? 219 : 172) + lift + (air - horseOffset) * COMMANDER_SCALE;
@@ -2720,7 +2719,8 @@
         ctx.translate(contact.dx * travel * sx, contact.dy * travel * sy - lift * spriteScale);
         ctx.rotate(reducedMotion ? 0 : contact.dx * t * .65);
         ctx.globalAlpha = 1 - t;
-        drawUnit({ ...unit, x: 0, y: 0, hp: 1, action: null, reaction: launch || slam ? null : unit.reaction }, false, 1 - t);
+        drawUnit({ ...unit, x: 0, y: 0, hp: 1, falling: true, action: null,
+          reaction: launch || slam ? null : unit.reaction }, false, 1 - t);
         ctx.restore();
       } else {
         labelHeights[unit.index] = drawUnit(unit, unit === active);

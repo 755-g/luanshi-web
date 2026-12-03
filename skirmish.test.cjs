@@ -1888,8 +1888,8 @@ test('the commander cannot mount through the stockade wall and the horse stays w
   assert.equal(Battle.canMount(state), false);
 });
 
-function mountedFrontier() {
-  const state = Battle.create({ mode: 'frontier' });
+function mountedFrontier(player = 'vanguard') {
+  const state = Battle.create({ mode: 'frontier', player });
   const hero = Battle.player(state);
   for (const unit of state.units) {
     if (unit !== hero && !unit.structure) unit.hp = 0;
@@ -4203,6 +4203,29 @@ test('the commander registry supports both heroes across all five modes and leav
   }
   assert.deepEqual(Battle.create({ mode: 'duel', player: 'commander', opponent: 'tactician' })
     .units.map(unit => unit.profile.commanderKey), ['vanguard', 'tactician']);
+});
+
+test('each comparable vanguard cut takes longer than the tactician cut on foot and in the saddle', () => {
+  function durations(player, mounted) {
+    const state = mounted ? mountedFrontier(player).state : Battle.create({ mode: 'dummy', player });
+    if (!mounted) Battle.begin(state);
+    const hero = Battle.player(state);
+    const count = mounted || player === 'tactician' ? 3 : 5;
+    return Array.from({ length: count }, (_, index) => {
+      assert.equal(Battle.act(state, 'attack'), true);
+      const { windup, recovery, attackStage } = hero.action;
+      assert.equal(attackStage, index + 1);
+      assert.equal(Boolean(hero.action.mounted), mounted);
+      advanceSeconds(state, windup + recovery + .001);
+      return windup + recovery;
+    });
+  }
+
+  for (const mounted of [false, true]) {
+    const spear = durations('vanguard', mounted);
+    const sword = durations('tactician', mounted);
+    assert.ok(sword.every((duration, stage) => spear[stage] > duration));
+  }
 });
 
 test('惊鸿三剑 resolves each contact and its small wave hits new targets only once', () => {
