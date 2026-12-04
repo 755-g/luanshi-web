@@ -109,6 +109,12 @@ def pack_cel(name, source, cell, entry):
     for key, (x, y) in anchors.items():
         if not (0 <= x < width + 2 * PADDING and 0 <= y < height + 2 * PADDING):
             raise ValueError(f"{name}.{key} outside cropped cel")
+    if "bodyX" in entry:
+        # Store the body alignment independently of the quantized support boot.
+        body_x = anchors["support"][0] + round((entry["bodyX"] - entry["support"][0]) * scale)
+        if not 0 <= body_x < width + 2 * PADDING:
+            raise ValueError(f"{name}.bodyX outside cropped cel")
+        anchors["bodyX"] = body_x
     anchors["crown"] = local((pin_x, entry["crown"]))[1]
     return rgba, anchors
 

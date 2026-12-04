@@ -129,7 +129,8 @@
       windup: .21, duration: .38, speed: 735, cooldown: 3.65, color: '#ffe0a1',
     }),
   });
-  const duelProfiles = { spear: profiles[0], shield: profiles[1], bow: archer, cavalry };
+  const practiceProfiles = { spear: profiles[0], shield: profiles[1], bow: archer };
+  const duelProfiles = { ...practiceProfiles, cavalry };
   const FRONTIER_ARCHER_SLOTS = new Set([5, 10, 11, 16]);
   const frontierInfantry = [Object.freeze({ ...profiles[0], hp: 255 }), Object.freeze({ ...profiles[1], hp: 330 })];
   const frontierArcher = Object.freeze({ ...archer, hp: 210 });
@@ -467,8 +468,8 @@
       }
     } else {
       const duel = mode === 'duel';
-      const playerProfile = playerCommander ?? (duel && Object.hasOwn(duelProfiles, options.player)
-        ? duelProfiles[options.player] : options.player === 'shield' ? profiles[1] : profiles[0]);
+      const choices = duel ? duelProfiles : practiceProfiles;
+      const playerProfile = playerCommander ?? (Object.hasOwn(choices, options.player) ? choices[options.player] : profiles[0]);
       const opponentProfile = !duel ? dummyProfile
         : opponentCommander ?? (Object.hasOwn(duelProfiles, options.opponent) ? duelProfiles[options.opponent] : profiles[1]);
       const center = (arena.width ?? WIDTH) / 2;
@@ -483,7 +484,7 @@
       Object.assign(unit, groundPoint(unit.field, unit.x, unit.y));
     }
     return { mode, arena, frontier: war, spectator, ...(cavalryTest ? { cavalryTest } : {}), ...(drill ? { drill } : {}),
-      ...(mode === 'duel' || war || units.some(unit => unit.profile.crossbow) ? { arrows: [] } : {}),
+      ...(mode === 'duel' || war || units.some(unit => unit.profile.weapon === 'bow' || unit.profile.crossbow) ? { arrows: [] } : {}),
       ...(mode === 'duel' ? { aiDuel: false } : {}),
       phase: 'ready', winner: null, time: 0, selected: spectator ? null : 0, units, effects: [], waves: [],
       cueId: 0, impactId: 0, buffered: null };

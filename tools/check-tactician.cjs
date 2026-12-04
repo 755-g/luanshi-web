@@ -100,6 +100,7 @@ async function renderInBrowser() {
         let maskLight = 0;
         let maskMass = 0;
         const idle = name === 'idle';
+        const measureHead = idle || name === 'walk' || (name === 'crossbow' && index >= 2);
         const sample = idle ? new Uint8ClampedArray(w * h * 4) : null;
         let hash = 2166136261;
         const span = cel.origin[1] - cel.crown;
@@ -141,7 +142,7 @@ async function renderInBrowser() {
                 sumX += col - cel.origin[0];
                 torsoArea++;
               }
-              if (idle && row >= cel.crown && row < cel.crown + span * .205 &&
+              if (measureHead && row >= cel.crown && row < cel.crown + span * .205 &&
                   Math.abs(col - cel.origin[0]) < span * .29) {
                 headX += col - cel.origin[0];
                 headArea++;
@@ -166,9 +167,11 @@ async function renderInBrowser() {
           y: artLight / artMass, mLuma: maskLight / maskMass,
           sword: cel.tip && Math.hypot(cel.tip[0] - cel.grip[0], cel.tip[1] - cel.grip[1]) / pixelsPerUnit,
         };
-        if (idle) {
+        if (measureHead) {
           assert(headArea > 100, 'Missing head near origin: ' + id);
           stats[name][index].head = headX / headArea / pixelsPerUnit;
+        }
+        if (idle) {
           stats[name][index].soleY = lowest - cel.origin[1];
           idlePixels[index] = { data: sample, width: w, height: h, origin: cel.origin };
         }
@@ -265,6 +268,18 @@ async function renderInBrowser() {
   limit(idleMotion.headRange, 1.5, 'idle head range (world units)');
   limit(idleMotion.soleRange, 1, 'idle sole range (atlas px)');
   limit(idleMotion.crownRange, 1.00001, 'idle crown range (atlas px)');
+
+  // Check actual painted features against the idle and aimed stances.
+  const bodyCenter = ({ head, torso }) => .65 * head + .35 * torso;
+  for (const [name, start, center] of [
+    ['walk', 0, median(stats.idle.map(bodyCenter))], ['crossbow', 6, bodyCenter(stats.crossbow[2])],
+  ]) {
+    for (let i = start; i < cels[name].length; i++) {
+      const cel = cels[name][i];
+      const offset = (cel.origin[0] - cel.bodyX) / pixelsPerUnit;
+      limit(Math.abs(bodyCenter(stats[name][i]) + offset - center), .55, `${name}.${i} body alignment`);
+    }
+  }
 
   function registeredMad(a, b) {
     const left = -Math.max(a.origin[0], b.origin[0]);
@@ -435,6 +450,35 @@ async function renderInBrowser() {
   assert(selectFrame(walkingBow, false, false, 0).index === selectFrame(recoilBow, false, false, 0).index &&
     selectFrame(recoilBow, false, false, 0).flash, 'A bolt interrupted the walk cycle');
 
+  const fieldRig = SkirmishTactician.create({ lockStepFeet: false });
+  fieldRig.load();
+  await waitFor(() => fieldRig.ready, 'frontier sprite atlases');
+  const fieldCtx = canvas(400, 340).getContext('2d');
+  let blit;
+  fieldCtx.drawImage = (sprite, x, y, width, height) => {
+    blit = { sprite, x, y, width, height, matrix: fieldCtx.getTransform(), smoothing: fieldCtx.imageSmoothingEnabled };
+  };
+  for (const scale of [1.25, 2.5]) {
+    fieldRig.setDisplayScale(scale);
+    for (const { name, index, state } of cases) {
+      const cel = cels[name][index];
+      if (cel.bodyX == null) continue;
+      const [, , width, height] = cel.crop;
+      const density = Math.min(1, scale / pixelsPerUnit);
+      for (const facing of [-1, 1]) {
+        fieldCtx.setTransform(facing * scale, 0, 0, scale, 200.25, 250.75);
+        fieldRig.draw(fieldCtx, { ...unit, ...state, facing }, false);
+        const bodyX = blit.matrix.e + facing * scale * (blit.x + cel.bodyX / pixelsPerUnit);
+        assert(Math.abs(bodyX - 200.25) < .001 && blit.matrix.f === 250.75,
+          'Frontier walk did not anchor the body to the world position: ' + name + '.' + index + ' at ' + bodyX);
+        assert(blit.sprite.width === Math.round(width * density) && blit.sprite.height === Math.round(height * density),
+          'Cached sprite does not match the canvas density: ' + name);
+        assert(blit.smoothing === (density === 1) && fieldCtx.imageSmoothingEnabled,
+          'Screen-sized cel was softened again or changed smoothing for the scene: ' + name);
+      }
+    }
+  }
+
   const sides = [['ally', '青玉'], ['enemy', '赤旗'], ['third', '玄甲'], ['fourth', '金戈']];
   const hues = sides.map(([side]) => {
     const context = canvas(520, 300).getContext('2d', { willReadFrequently: true });
@@ -582,6 +626,20 @@ async function renderInBrowser() {
       key('keyup');
       await waitFor(() => game.renderCheck.modes.has('exit'), 'crossbow exit');
     }
+    if (query === 'level=frontier') {
+      game.document.getElementById('skirmish-start').click();
+      const field = game.document.getElementById('battle-canvas');
+      const key = (type, code) => field.dispatchEvent(new game.KeyboardEvent(type, { code, bubbles: true }));
+      const startX = game.renderCheck.walk.x;
+      key('keydown', 'KeyA');
+      await waitFor(() => game.renderCheck.walk.x < startX - 60 && game.renderCheck.walk.gait > .6, 'frontier walk left');
+      key('keyup', 'KeyA');
+      await waitFor(() => game.renderCheck.walk.gait < .13, 'frontier return to idle');
+      const turnX = game.renderCheck.walk.x;
+      key('keydown', 'KeyD');
+      await waitFor(() => game.renderCheck.walk.x > turnX + 45 && game.renderCheck.walk.gait > .6, 'frontier walk right');
+      key('keyup', 'KeyD');
+    }
     assert(!game.renderCheck.errors.length, query + ': ' + game.renderCheck.errors.join(' / '));
     scenes.push(query);
     frame.remove();
@@ -615,6 +673,7 @@ function watchSceneRig() {
         if (key === 'vanguard' || rig.ready) renderCheck[key]++;
         const unit = args[1];
         if (key === 'tactician' && rig.ready && unit.side === 'ally') {
+          renderCheck.walk = { x: unit.x, gait: unit.gait ?? 0 };
           const mode = unit.action?.kind ?? (unit.crossbow?.recoil ? 'fire' :
             unit.crossbow ? 'aim' : unit.crossbowExit ? 'exit' : 'idle');
           renderCheck.currentMode = mode;

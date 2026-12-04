@@ -125,6 +125,7 @@
     hit: { volume: .65, voices: [] },
     block: { volume: .54, voices: [] },
   };
+  const arrowSounds = { hit: { volume: .68, voices: [] } };
   const dashSounds = { slide: { volume: .40, voices: [] } };
   const flourishSounds = {
     shoulder: { volume: .39, voices: [] },
@@ -132,7 +133,7 @@
   };
   const captureSounds = { cheer: { volume: .62, voices: [] } };
   const openingSounds = { drums: { volume: 1, voices: [] } };
-  const soundSets = { spear: spearSounds, lunge: lungeSounds, sword: swordSounds, shield: shieldSounds,
+  const soundSets = { spear: spearSounds, lunge: lungeSounds, sword: swordSounds, shield: shieldSounds, arrow: arrowSounds,
     dash: dashSounds, flourish: flourishSounds, ...(frontierMode ? { capture: captureSounds, opening: openingSounds } : {}) };
   // Start each recording just before the blade accelerates through the shoulder and waist turns.
   const flourishSwings = [[.28, flourishSounds.shoulder], [1.34, flourishSounds.waist]];
@@ -143,17 +144,14 @@
     for (const choice of trainingMode === 'duel' ? [playerChoice, opponentChoice] : [playerChoice]) {
       choice.add(new Option('白袍小将', 'commander'));
       choice.add(new Option('青衫剑帅', 'tactician'));
-    }
-  }
-  if (trainingMode === 'duel' || frontierMode) archer.load();
-  if (trainingMode === 'duel') {
-    for (const choice of [playerChoice, opponentChoice]) {
       choice.add(new Option('弓兵', 'bow'));
-      choice.add(new Option('骑兵', 'cavalry'));
+      if (trainingMode === 'duel') choice.add(new Option('骑兵', 'cavalry'));
     }
   }
+  if (trainingMode === 'dummy' || trainingMode === 'duel' || frontierMode) archer.load();
   let commanderRig;
-  const tacticianRig = globalThis.SkirmishTactician?.create();
+  const tacticianRig = globalThis.SkirmishTactician?.create({ lockStepFeet: !frontierMode });
+  if (frontierMode) tacticianRig?.load();
   let battle = createBattle();
   const cameraHeight = frontierMode ? 810 : battle.arena.height ?? HEIGHT;
   const fordArt = new Image();
@@ -922,6 +920,7 @@
     viewWidth = width;
     viewHeight = height;
     updateProjection();
+    if (frontierMode) tacticianRig?.setDisplayScale(spriteScale * COMMANDER_SCALE * pixelRatio);
     canvas.width = Math.round(width * pixelRatio);
     canvas.height = Math.round(height * pixelRatio);
   }
@@ -3302,18 +3301,12 @@
       if (soundEnabled && effect.cheered) playSample(captureSounds.cheer, () => {});
       return;
     }
-    if (effect.cue === 'arrow') {
+    if (effect.cue === 'arrow' && effect.kind === 'crossbow') {
       if (!soundEnabled || audio?.state !== 'running') return;
       const now = audio.currentTime;
-      if (effect.kind === 'crossbow') {
-        tone(now, 'triangle', 680, 205, .12, .045);
-        breath(now + .008, 'highpass', 2650, .12, .054);
-        tone(now + .035, 'sine', 925, 520, .045, .065);
-        return;
-      }
-      const strong = effect.kind === 'skill';
-      tone(now, 'triangle', strong ? 240 : 310, 122, strong ? .16 : .10, .082);
-      breath(now + .014, 'bandpass', strong ? 1370 : 1850, strong ? .13 : .08, strong ? .23 : .14);
+      tone(now, 'triangle', 680, 205, .12, .045);
+      breath(now + .008, 'highpass', 2650, .12, .054);
+      tone(now + .035, 'sine', 925, 520, .045, .065);
       return;
     }
     if (effect.cue === 'banner' || effect.cue === 'sword-wave') {
@@ -3402,11 +3395,16 @@
     }
     if (effect.shape.type === 'arrow' || effect.shape.type === 'sword_wave') {
       if (blocked) playSwordAndShieldSound(shieldSounds, 'block');
-      if (solidHit && soundEnabled && audio?.state === 'running') {
-        const now = audio.currentTime;
+      if (solidHit && soundEnabled) {
         const sword = effect.shape.type === 'sword_wave';
-        tone(now, sword ? 'triangle' : 'sine', sword ? 465 : 156, 62, .16, .11);
-        breath(now, sword ? 'bandpass' : 'lowpass', sword ? 1650 : 780, .09, .10);
+        const fallback = error => {
+          if (error?.name === 'AbortError' || !soundEnabled || audio?.state !== 'running') return;
+          const now = audio.currentTime;
+          tone(now, sword ? 'triangle' : 'sine', sword ? 465 : 156, 62, .16, .11);
+          breath(now, sword ? 'bandpass' : 'lowpass', sword ? 1650 : 780, .09, .10);
+        };
+        if (sword || effect.kind === 'crossbow') fallback();
+        else playSample(arrowSounds.hit, fallback);
       }
       return;
     }

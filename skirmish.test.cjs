@@ -3520,11 +3520,11 @@ test('training deploys one chosen fighter per side and uses stable default class
   assert.ok(standard.units.every(unit => !unit.dummy));
 });
 
-test('both duel slots can choose an archer without changing the melee practice and battle lineups', () => {
+test('both duel slots can choose an archer without changing the battle and commander lineups', () => {
   const options = { player: 'bow', opponent: 'bow' };
   const duel = Battle.create({ ...options, mode: 'duel' });
   assert.deepEqual(duel.units.map(unit => unit.profile.weapon), ['bow', 'bow']);
-  for (const mode of ['battle', 'dummy', 'commander']) {
+  for (const mode of ['battle', 'commander']) {
     const state = Battle.create({ ...options, mode });
     assert.ok(state.units.every(unit => unit.profile.weapon !== 'bow'));
   }
@@ -4111,6 +4111,35 @@ test('the archer skill still follows its horizontal facing', () => {
   assert.equal(arrow.dy, 0);
   step(state, .50);
   assert.equal(target.hp, target.maxHp);
+});
+
+test('the archer can quick-shoot and charge a shot at a stationary wooden dummy', () => {
+  for (const arena of ['plain', 'ford']) {
+    const state = Battle.create({ mode: 'dummy', arena, player: 'bow' });
+    const [archer, dummy] = state.units;
+    const anchor = [dummy.x, dummy.y];
+    assert.equal(archer.profile.weapon, 'bow');
+    assert.equal(dummy.dummy, true);
+    Battle.begin(state);
+
+    assert.ok(Battle.act(state, 'attack'));
+    step(state, .40);
+    assert.equal(state.arrows.length, 1);
+    step(state, .30);
+    assert.equal(dummy.hp, dummy.maxHp - 51);
+
+    assert.ok(Battle.act(state, 'skill'));
+    step(state, 1.15);
+    assert.equal(dummy.hp, dummy.maxHp - 51 - 112);
+    assert.equal(impacts(state).at(-1).kind, 'skill');
+
+    dummy.hp = 1;
+    assert.ok(Battle.act(state, 'attack'));
+    step(state, .70);
+    assert.equal(dummy.hp, dummy.maxHp);
+    assert.deepEqual([dummy.x, dummy.y], anchor);
+    assert.equal(state.phase, 'fighting');
+  }
 });
 
 test('the wooden dummy takes real hits, holds position and resets health without ending practice', () => {

@@ -18,18 +18,18 @@
       {"sheet": 0, "crop": [426, 315, 213, 313], "origin": [138, 288], "crown": 24},
     ],
     walk: [
-      {"sheet": 0, "crop": [531, 628, 256, 310], "origin": [149, 286], "support": [203, 285], "crown": 24},
-      {"sheet": 0, "crop": [1607, 315, 245, 311], "origin": [165, 286], "support": [197, 285], "crown": 24},
-      {"sheet": 0, "crop": [639, 315, 218, 313], "origin": [160, 288], "support": [171, 287], "crown": 24},
-      {"sheet": 0, "crop": [225, 0, 219, 314], "origin": [135, 289], "support": [124, 288], "crown": 25},
-      {"sheet": 0, "crop": [0, 0, 225, 315], "origin": [153, 290], "support": [121, 290], "crown": 24},
-      {"sheet": 0, "crop": [0, 628, 262, 311], "origin": [158, 286], "support": [104, 285], "crown": 24},
-      {"sheet": 0, "crop": [1108, 315, 256, 312], "origin": [151, 286], "support": [205, 286], "crown": 25},
-      {"sheet": 0, "crop": [1364, 315, 243, 312], "origin": [163, 286], "support": [195, 286], "crown": 25},
-      {"sheet": 0, "crop": [444, 0, 220, 314], "origin": [160, 288], "support": [171, 287], "crown": 24},
-      {"sheet": 0, "crop": [664, 0, 213, 314], "origin": [151, 288], "support": [140, 287], "crown": 24},
-      {"sheet": 0, "crop": [857, 315, 251, 313], "origin": [137, 288], "support": [105, 287], "crown": 24},
-      {"sheet": 0, "crop": [262, 628, 269, 311], "origin": [149, 286], "support": [95, 285], "crown": 24},
+      {"sheet": 0, "crop": [531, 628, 256, 310], "origin": [149, 286], "support": [203, 285], "bodyX": 141, "crown": 24},
+      {"sheet": 0, "crop": [1607, 315, 245, 311], "origin": [165, 286], "support": [197, 285], "bodyX": 142, "crown": 24},
+      {"sheet": 0, "crop": [639, 315, 218, 313], "origin": [160, 288], "support": [171, 287], "bodyX": 140, "crown": 24},
+      {"sheet": 0, "crop": [225, 0, 219, 314], "origin": [135, 289], "support": [124, 288], "bodyX": 138, "crown": 25},
+      {"sheet": 0, "crop": [0, 0, 225, 315], "origin": [153, 290], "support": [121, 290], "bodyX": 145, "crown": 24},
+      {"sheet": 0, "crop": [0, 628, 262, 311], "origin": [158, 286], "support": [104, 285], "bodyX": 138, "crown": 24},
+      {"sheet": 0, "crop": [1108, 315, 256, 312], "origin": [151, 286], "support": [205, 286], "bodyX": 139, "crown": 25},
+      {"sheet": 0, "crop": [1364, 315, 243, 312], "origin": [163, 286], "support": [195, 286], "bodyX": 145, "crown": 25},
+      {"sheet": 0, "crop": [444, 0, 220, 314], "origin": [160, 288], "support": [171, 287], "bodyX": 145, "crown": 24},
+      {"sheet": 0, "crop": [664, 0, 213, 314], "origin": [151, 288], "support": [140, 287], "bodyX": 141, "crown": 24},
+      {"sheet": 0, "crop": [857, 315, 251, 313], "origin": [137, 288], "support": [105, 287], "bodyX": 138, "crown": 24},
+      {"sheet": 0, "crop": [262, 628, 269, 311], "origin": [149, 286], "support": [95, 285], "bodyX": 140, "crown": 24},
     ],
     jump: [
       {"sheet": 0, "crop": [0, 939, 266, 292], "origin": [162, 266], "crown": 24},
@@ -106,14 +106,14 @@
       {"sheet": 3, "crop": [1823, 0, 217, 310], "origin": [105, 286], "muzzle": [188, 43], "crown": 24},
       {"sheet": 3, "crop": [0, 312, 239, 310], "origin": [119, 286], "muzzle": [210, 72], "crown": 24},
       {"sheet": 3, "crop": [462, 0, 238, 311], "origin": [117, 286], "muzzle": [210, 133], "crown": 25},
-      {"sheet": 3, "crop": [699, 312, 224, 306], "origin": [132, 281], "muzzle": [184, 64], "support": [170, 280], "crown": 24},
-      {"sheet": 3, "crop": [239, 312, 232, 310], "origin": [157, 286], "muzzle": [194, 71], "support": [170, 285], "crown": 24},
-      {"sheet": 3, "crop": [471, 312, 228, 308], "origin": [154, 284], "muzzle": [186, 70], "support": [141, 283], "crown": 25},
-      {"sheet": 3, "crop": [700, 0, 228, 311], "origin": [117, 286], "muzzle": [187, 71], "support": [79, 286], "crown": 25},
-      {"sheet": 3, "crop": [0, 0, 229, 312], "origin": [125, 286], "muzzle": [188, 72], "support": [163, 286], "crown": 25},
-      {"sheet": 3, "crop": [923, 312, 228, 306], "origin": [143, 281], "muzzle": [187, 68], "support": [156, 281], "crown": 25},
-      {"sheet": 3, "crop": [928, 0, 231, 311], "origin": [106, 286], "muzzle": [191, 70], "support": [93, 286], "crown": 25},
-      {"sheet": 3, "crop": [1159, 0, 231, 311], "origin": [105, 286], "muzzle": [191, 70], "support": [67, 286], "crown": 25},
+      {"sheet": 3, "crop": [699, 312, 224, 306], "origin": [132, 281], "muzzle": [184, 64], "support": [170, 280], "bodyX": 110, "crown": 24},
+      {"sheet": 3, "crop": [239, 312, 232, 310], "origin": [157, 286], "muzzle": [194, 71], "support": [170, 285], "bodyX": 122, "crown": 24},
+      {"sheet": 3, "crop": [471, 312, 228, 308], "origin": [154, 284], "muzzle": [186, 70], "support": [141, 283], "bodyX": 119, "crown": 25},
+      {"sheet": 3, "crop": [700, 0, 228, 311], "origin": [117, 286], "muzzle": [187, 71], "support": [79, 286], "bodyX": 112, "crown": 25},
+      {"sheet": 3, "crop": [0, 0, 229, 312], "origin": [125, 286], "muzzle": [188, 72], "support": [163, 286], "bodyX": 112, "crown": 25},
+      {"sheet": 3, "crop": [923, 312, 228, 306], "origin": [143, 281], "muzzle": [187, 68], "support": [156, 281], "bodyX": 117, "crown": 25},
+      {"sheet": 3, "crop": [928, 0, 231, 311], "origin": [106, 286], "muzzle": [191, 70], "support": [93, 286], "bodyX": 110, "crown": 25},
+      {"sheet": 3, "crop": [1159, 0, 231, 311], "origin": [105, 286], "muzzle": [191, 70], "support": [67, 286], "bodyX": 110, "crown": 25},
     ],
     mounted_idle: [
       {"sheet": 4, "crop": [0, 618, 251, 281], "origin": [171, 156], "rein": [221, 123], "crown": 24},
@@ -364,51 +364,67 @@
     ctx.restore();
   }
 
-  function create() {
+  function create({ lockStepFeet = true } = {}) {
     if (!globalThis.SkirmishRig && typeof module !== 'undefined' && module.exports) require('./skirmish-rig.js');
     const bakeBrightness = globalThis.SkirmishRig?.bakeBrightness;
     const cache = new Map();
     const cacheLimit = 11_000_000;
     let cachedPixels = 0;
+    let rasterScale = 1;
     let art;
+    let loading = false;
     let tintLayer;
 
     function load() {
-      if (art || typeof Image === 'undefined') return;
-      art = sheets.map(name => {
+      if (loading || typeof Image === 'undefined') return;
+      loading = true;
+      const bitmaps = sheets.map(async name => {
         const image = new Image();
         const mask = new Image();
         image.src = `./art/tactician-${name}.webp`;
         mask.src = `./art/tactician-${name}-mask.png`;
-        return { image, mask };
+        await Promise.all([image.decode(), mask.decode()]);
+        if (image.naturalWidth !== mask.naturalWidth || image.naturalHeight !== mask.naturalHeight) {
+          throw new Error(`Mismatched tactician atlas: ${name}`);
+        }
+        const [body, dye] = await Promise.all([createImageBitmap(image), createImageBitmap(mask)]);
+        return { image: body, mask: dye };
       });
+      // Hold the decoded bitmaps so the browser cannot defer decoding until an action is drawn.
+      Promise.all(bitmaps).then(loaded => { art = loaded; }, () => {});
     }
 
-    function ready() {
-      return Boolean(art?.length && art.every(({ image, mask }) =>
-        image.naturalWidth > 0 && image.naturalWidth === mask.naturalWidth && image.naturalHeight === mask.naturalHeight));
+    function setDisplayScale(scale) {
+      const next = Math.min(1, scale / pixelsPerUnit);
+      if (next <= 0 || Math.abs(next - rasterScale) < .004) return;
+      rasterScale = next;
+      cache.clear();
+      cachedPixels = 0;
     }
 
     function colorCel(cel, faction) {
       const [x, y, width, height] = cel.crop;
       const { image, mask } = art[cel.sheet];
       const layer = document.createElement('canvas');
-      layer.width = width;
-      layer.height = height;
+      const w = layer.width = Math.max(1, Math.round(width * rasterScale));
+      const h = layer.height = Math.max(1, Math.round(height * rasterScale));
       const ctx = layer.getContext('2d');
-      ctx.drawImage(image, x, y, width, height, 0, 0, width, height);
+      // Filter the reduction once. The live canvas samples this smaller cel for each moving pose.
+      if (rasterScale < 1) ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(image, x, y, width, height, 0, 0, w, h);
 
       // The mask carries fold values in RGB and coverage in alpha.
       tintLayer ??= document.createElement('canvas');
-      tintLayer.width = width;
-      tintLayer.height = height;
+      tintLayer.width = w;
+      tintLayer.height = h;
       const tint = tintLayer.getContext('2d');
+      if (rasterScale < 1) tint.imageSmoothingQuality = 'high';
       tint.fillStyle = palette[faction];
-      tint.fillRect(0, 0, width, height);
+      tint.fillRect(0, 0, w, h);
       tint.globalCompositeOperation = 'multiply';
-      tint.drawImage(mask, x, y, width, height, 0, 0, width, height);
+      tint.drawImage(mask, x, y, width, height, 0, 0, w, h);
       tint.globalCompositeOperation = 'destination-in';
-      tint.drawImage(mask, x, y, width, height, 0, 0, width, height);
+      tint.drawImage(mask, x, y, width, height, 0, 0, w, h);
       ctx.globalCompositeOperation = 'source-atop';
       ctx.drawImage(tintLayer, 0, 0);
       return layer;
@@ -417,7 +433,7 @@
     function painted(cel, side, hit) {
       const faction = Object.hasOwn(palette, side) ? side : 'ally';
       const flash = Boolean(hit && bakeBrightness);
-      const [x, y, width, height] = cel.crop;
+      const [x, y] = cel.crop;
       const key = `${cel.sheet}/${x}/${y}/${faction}/${flash}`;
       const previous = cache.get(key);
       if (previous) {
@@ -425,11 +441,11 @@
         cache.set(key, previous);
         return previous;
       }
-      const layer = flash
-        ? bakeBrightness(painted(cel, faction, false), hitBrightness, [0, 0, width, height])
-        : colorCel(cel, faction);
+      const base = flash ? painted(cel, faction, false) : null;
+      const layer = base
+        ? bakeBrightness(base, hitBrightness, [0, 0, base.width, base.height]) : colorCel(cel, faction);
       cache.set(key, layer);
-      cachedPixels += width * height;
+      cachedPixels += layer.width * layer.height;
       while (cachedPixels > cacheLimit && cache.size > 1) {
         const [oldKey, evicted] = cache.entries().next().value;
         cachedPixels -= evicted.width * evicted.height;
@@ -439,7 +455,7 @@
     }
 
     function reinGrip(unit, reducedMotion, horseGait = 0, jumpLean = 0) {
-      if (!ready()) return null;
+      if (!art) return null;
       const pose = selectFrame(unit, reducedMotion, true, 0);
       const cel = cels[pose.name][pose.index];
       if (!cel.rein) return null;
@@ -455,7 +471,7 @@
       if (unit.hp <= 0) return 0;
       const air = mounted ? elevation : elevation || globalThis.CommanderSkirmish?.jumpHeight?.(unit.jump) || 0;
       load();
-      if (!ready()) return air;
+      if (!art) return air;
 
       // drawUnit reflects the whole local coordinate space, including airborne effects and the horse.
       const time = globalThis.performance?.now() ?? Date.now();
@@ -463,22 +479,30 @@
       const cel = cels[pose.name][pose.index];
       const sprite = painted(cel, unit.side, unit.flash > 0);
       const [ox, oy] = cel.origin;
+      const [, , width, height] = cel.crop;
+      const tilt = mounted ? mountedLean(reducedMotion, horseGait, jumpLean) : 0;
       ctx.save();
       if (mounted) {
         const saddle = globalThis.SkirmishHorse?.saddle ?? { x: -14, y: -88 };
         ctx.translate(saddle.x, saddle.y - air);
-        ctx.rotate(mountedLean(reducedMotion, horseGait, jumpLean));
+        ctx.rotate(tilt);
       } else {
-        ctx.translate(pose.offset ?? 0, -air);
+        // Keep the upper body registered to the moving world position in the wide map.
+        // The support boot remains available for foot locking in the close-up modes.
+        const offset = lockStepFeet ? pose.offset ?? 0 : (ox - (cel.bodyX ?? ox)) / pixelsPerUnit;
+        ctx.translate(offset, -air);
       }
       if (!reducedMotion) drawBladeArc(ctx, pose, unit);
-      ctx.drawImage(sprite, -ox / pixelsPerUnit, -oy / pixelsPerUnit, sprite.width / pixelsPerUnit, sprite.height / pixelsPerUnit);
+      // These cels are already filtered at screen resolution. Sample them directly
+      // to avoid softening the outline again at fractional positions.
+      if (rasterScale < 1 && !tilt) ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(sprite, -ox / pixelsPerUnit, -oy / pixelsPerUnit, width / pixelsPerUnit, height / pixelsPerUnit);
       if (!reducedMotion && pose.flash) drawBoltGlint(ctx, cel, unit);
       ctx.restore();
       return air;
     }
 
-    return { load, draw, strideLength, reinGrip, get ready() { return ready(); } };
+    return { load, draw, strideLength, reinGrip, setDisplayScale, get ready() { return Boolean(art); } };
   }
 
   const api = { create };

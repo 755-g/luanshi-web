@@ -59,3 +59,7 @@
 ## 三军争关开局战鼓
 
 `opening-drums.wav` 取自 sandyrb 在 Freesound 发布的 [TAIKO DRUM 001.wav](https://freesound.org/people/sandyrb/sounds/82712/)，由 Tyson Goodyear 演奏，许可为 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。从[公开的高质量预览](https://cdn.freesound.org/previews/82/82712_14771-hq.mp3)裁取同一鼓击，去除直流偏移，将前五击略微加速并降低电平，按 0、0.20、0.44、0.81、1.02、1.32 秒叠为两组三击。每击做短淡入淡出，混音调至与上一版相近的音量。成品 2.85 秒，格式为 44.1 kHz、16 位、单声道 PCM WAV。
+
+## 弓箭命中音效
+
+`arrow-hit.wav` 取自 SFXMint 的 AI 生成音效 [Flesh Arrow Impact 01](https://sfxmint.com/sounds/arrow-impact-01)，许可为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。游戏使用原始下载文件 `sfxmint-arrow-impact-01.wav`，仅重命名，格式为 44.1 kHz、16 位、双声道 PCM WAV。
