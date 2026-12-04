@@ -52,6 +52,9 @@
   const DASH_COOLDOWN = 2.7;
   const DASH_TIME = .18;
   const DASH_SPEED = 670;
+  const ROLL_TIME = .24;
+  const AIR_ARROW_DAMAGE_SCALE = 1.15;
+  const AIR_ARROW_KNOCK_SCALE = 1.25;
   const MOUNT_RANGE = 82;
   const BANDAGE_TIME = 1.2;
   const BANDAGE_MOVE_SCALE = .40;
@@ -223,11 +226,11 @@
       }),
     }),
     attacks: [
-      { windup: .16, recovery: .12, shape: { name: '踏步斜扫', type: 'cleave', range: 163, angle: .52, advance: 12, damage: 49, knock: 29, stagger: .43, color: '#b7eaf3' } },
+      { windup: .16, recovery: .12, shape: { name: '踏步斜扫', type: 'cleave', range: 163, angle: .52, width: SWEEP_WIDTH, advance: 12, damage: 49, knock: 29, stagger: .43, color: '#b7eaf3' } },
       { windup: .17, recovery: .15, shape: { name: '贴地回枪', type: 'cleave', range: 201, angle: .73, width: 63, damage: 68, knock: 36, stagger: .64, color: '#b7eaf3' } },
       { windup: .41, recovery: .065, shape: { name: '回身旋扫', type: 'cleave', range: 178, angle: .94, width: 76, advance: 16, damage: 83, knock: 44, stagger: .65, color: '#a5e9fc' } },
-      { windup: .39, recovery: .155, shape: { name: '腾空砸地', type: 'cleave', range: 148, angle: 1.03, width: 69, advance: 42, damage: 74, knock: 22, stagger: .75, slam: true, color: '#ffc986' } },
-      { windup: .40, recovery: .36, shape: { name: '踏地横抡', type: 'cleave', range: 215, angle: 1.05, width: 98, damage: 186, knock: 360, stagger: .64, lift: 43, flight: .52, finisher: true, color: '#ffe0a6' } },
+      { windup: .39, recovery: .155, shape: { name: '腾空砸地', type: 'cleave', range: 148, angle: 1.03, width: 69, advance: 42, damage: 186, knock: 22, stagger: .75, slam: true, color: '#ffc986' } },
+      { windup: .40, recovery: .36, shape: { name: '踏地横抡', type: 'cleave', range: 215, angle: 1.05, width: 98, damage: 74, knock: 360, stagger: .64, lift: 43, flight: .52, finisher: true, color: '#ffe0a6' } },
     ],
   };
 
@@ -272,7 +275,24 @@
     },
     mountedCombo: mountedCombo.tactician,
   };
-  const commanders = Object.freeze({ vanguard: commander, tactician: tacticianCommander });
+  const bowCommander = {
+    name: '游射弓将', role: 'commander', commanderKey: 'bowmaster', weapon: 'bow',
+    hp: 1450, speed: 305, reach: 490, damage: 52, interval: .60, aiPause: .28,
+    roll: { duration: ROLL_TIME, cooldown: DASH_COOLDOWN * .75 },
+    attacks: [{ windup: .18, recovery: .29, cooldown: .60, moveScale: .58,
+      shape: { ...quickShot, range: 490, width: 21, speed: 1120, knock: 54 } }],
+    skill: {
+      name: '贯阵箭', description: '超远贯穿，首敌重伤，正面盾牌截停', type: 'arrow', lockFacing: true,
+      range: 1020, width: 29, speed: 1620, damage: 280, knock: 210, stagger: .34, heavy: true,
+      pierceScale: .65, shieldScale: .30, windup: .46, recovery: .32, moveScale: .36, cooldown: 7.6, color: '#ffd185',
+    },
+    volley: {
+      name: '连珠散射', description: '三轮扇射，每轮五箭', type: 'arrow',
+      range: 510, width: 21, speed: 1180, damage: 36, knock: 28, repeatScale: .50,
+      spreads: [.10, .17, .24], windup: .19, interval: .145, recovery: .25, cooldown: 6.2, color: '#ffe3a6',
+    },
+  };
+  const commanders = Object.freeze({ vanguard: commander, tactician: tacticianCommander, bowmaster: bowCommander });
   const commanderKeys = Object.keys(commanders);
   const commanderProfile = key => key === 'commander' ? commander : Object.hasOwn(commanders, key) ? commanders[key] : null;
 
@@ -284,6 +304,7 @@
       attackCooldown: 0, skillCooldown: 0, dashCooldown: 0, dash: 0, jump: null, guard: 0, stagger: 0, flash: 0,
       knockX: 0, knockY: 0, reaction: null, combo: null, flourish: null,
       aiPause: 0, circleSide: profile.weapon === 'spear' ? 1 : -1,
+      ...(profile.volley ? { volleyCooldown: 0 } : {}),
       ...(profile.crossbow ? { tacticianHold: 0, tacticianLatched: false, crossbow: null, crossbowExit: null,
         bannerCooldown: 0, bannerBuff: null } : {}),
     };
@@ -748,7 +769,7 @@
     const action = unit.action;
     if (!x || unit.flourish || unit.crossbow || unit.jump?.mounted || unit.jump?.retreatDirection || action?.mounted ||
         (action && !action.hit && (action.aerial || action.target !== undefined ||
-          (action.kind === 'skill' && unit.profile.skill.lockFacing)))) return;
+          action.kind === 'volley' || (action.kind === 'skill' && unit.profile.skill.lockFacing)))) return;
     const facing = Math.sign(x);
     if (unit.combo?.mounted && facing !== unit.facing) unit.combo = null;
     unit.facing = facing;
@@ -790,22 +811,25 @@
   }
 
   const attackList = (unit, mounted = unit.action?.mounted) =>
-    mounted && unit.profile.role === 'commander' ? (unit.profile.mountedCombo ?? mountedCombo).attacks : unit.profile.attacks;
+    mounted && unit.profile.role === 'commander' && !unit.profile.volley
+      ? (unit.profile.mountedCombo ?? mountedCombo).attacks : unit.profile.attacks;
   const mountedActionAllowed = (unit, kind) => kind === 'jump' || kind === 'attack' ||
     (unit.profile === cavalry && kind === 'skill');
 
   function startAction(state, unit, kind, input) {
-    if (state.phase !== 'fighting' || unit.dummy || unit.hp <= 0 || unit.action || unit.flourish ||
+    const profile = unit.profile;
+    const rollCancel = kind === 'dash' && profile.roll && unit.action?.kind === 'attack' && unit.action.hit;
+    if (state.phase !== 'fighting' || unit.dummy || unit.hp <= 0 || (unit.action && !rollCancel) || unit.flourish ||
         unit.dash > 0 || unit.stagger > 0) return false;
     const mounted = isMounted(state, unit);
     if (unit.jump?.mounted || (mounted && !mountedActionAllowed(unit, kind))) return false;
-    const profile = unit.profile;
-    if (kind === 'banner' && !profile.banner) return false;
+    if ((kind === 'banner' && !profile.banner) || (kind === 'volley' && !profile.volley)) return false;
     if (unit.crossbow && kind !== 'dash' && kind !== 'jump') return false;
-    const aerial = kind === 'attack' && Boolean(unit.jump);
-    if (unit.jump && !aerial) return false;
+    const aerial = kind === 'attack' && Boolean(unit.jump) && !profile.volley;
+    const airborneShot = profile.volley && (kind === 'attack' || kind === 'skill' || kind === 'volley');
+    if (unit.jump && !aerial && !airborneShot) return false;
     if (kind === 'jump') {
-      if (!mounted && !profile.airAttack) return false;
+      if (!mounted && !profile.airAttack && !profile.volley) return false;
       cancelTacticianControl(unit);
       cancelTreatment(unit);
       turnAttack(unit, input?.x);
@@ -840,22 +864,26 @@
     unit.combo = null;
     if (kind === 'dash') {
       if (input?.x || input?.y) face(unit, input.x || 0, input.y || 0);
-      unit.dashCooldown = DASH_COOLDOWN;
-      unit.dash = DASH_TIME;
+      else if (profile.roll) face(unit, unit.facing, 0);
+      unit.dashCooldown = profile.roll?.cooldown ?? DASH_COOLDOWN;
+      unit.dash = profile.roll?.duration ?? DASH_TIME;
+      if (rollCancel) {
+        unit.action = null;
+        unit.attackCooldown = Math.min(unit.attackCooldown, unit.dash);
+      }
       state.effects.push({ type: 'cue', cue: 'dash', id: ++state.cueId, source: unit.index,
-        kind, life: DASH_TIME, duration: DASH_TIME });
+        kind, life: unit.dash, duration: unit.dash });
       return true;
     }
-    if (!mounted) turnAttack(unit, unit.jump?.moveX || input?.x);
+    if (!mounted) turnAttack(unit, profile.volley ? input?.x : unit.jump?.moveX || input?.x);
     const tactician = profile.commanderKey === 'tactician';
-    const actionProfile = aerial ? profile.airAttack : attackStage ? attacks[attackStage - 1]
-      : kind === 'banner' ? profile.banner : profile.skill;
+    const actionProfile = aerial ? profile.airAttack : attackStage ? attacks[attackStage - 1] : profile[kind];
     const jumpProgress = aerial ? 1 - unit.jump.left / unit.jump.duration : 0;
     const diveHeight = aerial ? jumpHeight(unit.jump) : 0;
     const backLeap = aerial && tactician;
     const diveRise = backLeap ? 54 - diveHeight * .30
       : aerial && jumpProgress < .5 ? Math.max(0, EARLY_DIVE_HOP - diveHeight) : 0;
-    const durationScale = mounted || tactician ? 1 : ACTION_DURATION_SCALE;
+    const durationScale = mounted || tactician || profile.volley ? 1 : ACTION_DURATION_SCALE;
     const windup = aerial && !backLeap ? .115 + .105 * diveHeight / JUMP_HEIGHT : actionProfile.windup * durationScale;
     // The sword releases mid-leap. Only the last .14 seconds of its recovery run on the ground.
     const recovery = actionProfile.recovery * durationScale + (backLeap ? actionProfile.retreatDuration - windup : 0);
@@ -877,6 +905,7 @@
     const actionKind = tactician && kind === 'attack' ? aerial ? 'aerial' : mounted ? 'mounted' : kind : kind;
     unit.action = { kind: actionKind, attackStage, x: unit.x, y: unit.y, dx, dy,
       windup, left: windup, recovery, hit: false, chain,
+      ...(kind === 'volley' ? { round: 0 } : {}),
       ...(backLeap ? { airOrigin: { x: unit.x, y: unit.y } } : {}),
       ...(mounted ? { mounted } : {}), ...(aerial ? { aerial, jumpProgress, diveHeight, diveRise } : {}) };
     if (actionProfile.shape?.autoAim) {
@@ -897,25 +926,30 @@
   }
 
   function act(state, kind, input) {
-    if (state.drill || state.aiDuel || !['attack', 'skill', 'dash', 'jump', 'banner'].includes(kind)) return false;
+    if (state.drill || state.aiDuel || !['attack', 'skill', 'dash', 'jump', 'banner', 'volley'].includes(kind)) return false;
     const unit = player(state);
     if (!unit) return false;
     const mounted = isMounted(state, unit);
     if (unit.jump?.mounted || (mounted && !mountedActionAllowed(unit, kind))) return false;
-    if (kind === 'jump' && !mounted && !unit.profile.airAttack) return false;
+    if ((kind === 'jump' && !mounted && !unit.profile.airAttack && !unit.profile.volley) ||
+        (kind === 'volley' && !unit.profile.volley)) return false;
     if (startAction(state, unit, kind, input)) {
       clearInput(state);
       return true;
     }
-    if (kind === 'banner') return false;
+    if (kind === 'banner' || state.phase !== 'fighting' || unit.hp <= 0 || unit.stagger > 0) return false;
     const action = unit.action;
-    if (kind === 'attack' && unit.profile.commanderKey === 'tactician' && !mounted && unit.stagger <= 0 &&
+    if (kind === 'attack' && unit.profile.volley && unit.jump && !action && !state.buffered &&
+        unit.attackCooldown > 0 && unit.attackCooldown <= BUFFER_LIFETIME && unit.jump.left > unit.attackCooldown) {
+      state.buffered = { index: unit.index, kind, until: state.time + BUFFER_LIFETIME, waitForCooldown: true };
+      return true;
+    }
+    if (kind === 'attack' && unit.profile.commanderKey === 'tactician' && !mounted &&
         state.buffered?.kind === 'jump' && state.buffered.index === unit.index && state.buffered.until >= state.time) {
       state.buffered.followAttack = true;
       return true;
     }
-    if (state.phase !== 'fighting' || unit.hp <= 0 || unit.stagger > 0 || !action ||
-        unit[`${kind}Cooldown`] > 0 || state.buffered) return false;
+    if (!action || unit[`${kind}Cooldown`] > 0 || state.buffered) return false;
     const followUp = kind === 'attack' && action.attackStage > 0 && action.attackStage < attackList(unit).length;
     if (!followUp && (!action.hit || action.left > BUFFER_RECOVERY)) return false;
     if (kind !== 'dash') turnAttack(unit, input?.x);
@@ -929,6 +963,7 @@
     const { profile, action } = unit;
     if (action.aerial) return profile.airAttack.shape;
     if (action.kind === 'banner') return profile.banner;
+    if (action.kind === 'volley') return profile.volley;
     return action.attackStage ? attackList(unit)[action.attackStage - 1].shape : profile.skill;
   }
 
@@ -942,7 +977,7 @@
       return { ...skill, range: Math.max(0, (end.x - unit.x) * action.dx + (end.y - unit.y) * action.dy) };
     }
     if (skill.type === 'arrow') {
-      return { ...skill, range: arrowRange(unit, action, skill.range) };
+      return skill.spreads ? skill : { ...skill, range: arrowRange(unit, action, skill.range) };
     }
     if (skill.type !== 'lunge') return skill;
     const span = fieldSpan(unit.field, action.y);
@@ -1094,15 +1129,29 @@
 
   function looseArrow(state, unit, action, shape) {
     const { x, y } = unit;
-    const { dx, dy } = action;
+    const { dx, dy, kind, attackStage } = action;
     const target = state.units[action.target];
     const origin = target?.hp > 0 ? Math.min(ARROW_ORIGIN, distance(unit, target) * .9) : ARROW_ORIGIN;
-    if (shape.range > origin) {
-      state.arrows.push({ source: unit.index, kind: action.kind, attackStage: action.attackStage, shape,
-        x: x + dx * origin, y: y + dy * origin, dx, dy, remaining: shape.range - origin });
+    const elevation = unit.profile.volley ? jumpHeight(unit.jump) : 0;
+    if (elevation > 0) {
+      shape = { ...shape, damage: (shape.damage ?? unit.profile.damage) * AIR_ARROW_DAMAGE_SCALE,
+        knock: shape.knock * AIR_ARROW_KNOCK_SCALE };
+    }
+    const roundHits = kind === 'volley' ? new Set() : null;
+    const angles = roundHits ? [-1, -.5, 0, .5, 1] : [0];
+    for (const angle of angles) {
+      const spread = roundHits ? angle * shape.spreads[action.round] : 0;
+      const shot = { dx: dx * Math.cos(spread) - dy * Math.sin(spread), dy: dy * Math.cos(spread) + dx * Math.sin(spread) };
+      const range = roundHits ? arrowRange(unit, shot, shape.range) : shape.range;
+      if (range <= origin) continue;
+      state.arrows.push({ source: unit.index, kind, attackStage, shape, ...shot,
+        x: x + shot.dx * origin, y: y + shot.dy * origin, remaining: range - origin,
+        ...(action.mounted ? { mounted: true } : {}),
+        ...(elevation > 0 ? { elevation } : {}), ...(shape.pierceScale ? { hitIds: new Set() } : {}),
+        ...(roundHits ? { roundHits } : {}) });
     }
     state.effects.push({ type: 'cue', cue: 'arrow', id: ++state.cueId, source: unit.index,
-      kind: action.kind, shape, x, y, life: .15, duration: .15 });
+      kind, shape, x, y, life: .15, duration: .15 });
   }
 
   function crossbowTarget(state, unit, facing, candidates = state.units) {
@@ -1173,29 +1222,53 @@
 
   function advanceArrows(state, dt, releases) {
     state.arrows = state.arrows.filter(arrow => {
-      const { source, shape, x, y, dx, dy } = arrow;
+      const { source, shape, dx, dy, hitIds, roundHits } = arrow;
       const unit = state.units[source];
       const travel = Math.min(arrow.remaining, shape.speed * dt);
       const flight = travel / (shape.speed * dt);
       let first = null;
       let firstFraction = Infinity;
+      const intercepts = hitIds ? [] : null;
       for (const target of state.units) {
-        if (target.hp <= 0 || target.side === unit.side || target.structure) continue;
+        if (target.hp <= 0 || target.side === unit.side || target.structure || hitIds?.has(target.index)) continue;
         const fraction = projectileFraction(state, arrow, target, travel, flight, unit);
-        if (fraction >= firstFraction) continue;
-        first = target;
-        firstFraction = fraction;
+        if (!Number.isFinite(fraction)) continue;
+        if (intercepts) intercepts.push({ target, fraction });
+        else if (fraction < firstFraction) {
+          first = target;
+          firstFraction = fraction;
+        }
       }
       if (first) {
-        const flourishBlock = first.flourish && !shape.heavy && -dx * first.facing >= Math.cos(first.profile.flourish.angle);
-        releases.push({ unit, action: { ...arrow, x: first.x, y: first.y }, shape,
-          targets: [{ target: first, x: first.x, y: first.y, dx, dy, guarded: first.guard > 0, flourishBlock }] });
+        releaseContact(first);
         return false;
+      }
+      if (intercepts?.length) {
+        intercepts.sort((a, b) => a.fraction - b.fraction);
+        for (const { target } of intercepts) {
+          if (releaseContact(target)) return false;
+        }
       }
       arrow.x += travel * dx;
       arrow.y += travel * dy;
       arrow.remaining -= travel;
       return arrow.remaining > 0;
+
+      function releaseContact(target) {
+        const flourishBlock = target.flourish && !shape.heavy && -dx * target.facing >= Math.cos(target.profile.flourish.angle);
+        const shield = target.profile.weapon === 'shield';
+        const shieldBlock = Boolean(hitIds && shield && -dx * target.facing > 0);
+        const guarded = target.guard > 0 && (!hitIds || !shield || shieldBlock);
+        const pierceScale = hitIds?.size ? shape.pierceScale : 1;
+        const repeatScale = roundHits?.has(target.index) ? shape.repeatScale : 1;
+        const damageScale = pierceScale * repeatScale * (shieldBlock ? shape.shieldScale : 1);
+        hitIds?.add(target.index);
+        if (!flourishBlock) roundHits?.add(target.index);
+        const { x, y } = target;
+        releases.push({ unit, action: { ...arrow, x, y }, shape,
+          targets: [{ target, x, y, dx, dy, guarded, flourishBlock, shieldBlock, damageScale }] });
+        return shieldBlock;
+      }
     });
   }
 
@@ -1354,8 +1427,14 @@
       }
       if (action.left > 1e-8) continue;
       const shape = area(unit);
-      if (shape.type === 'arrow') looseArrow(state, unit, action, shape);
-      else if (shape.type === 'banner') applyBanner(state, unit, controlled);
+      if (shape.type === 'arrow') {
+        looseArrow(state, unit, action, shape);
+        if (action.kind === 'volley' && ++action.round < shape.spreads.length) {
+          action.windup = shape.interval;
+          action.left += shape.interval;
+          continue;
+        }
+      } else if (shape.type === 'banner') applyBanner(state, unit, controlled);
       else if (shape.type === 'sword_wave') launchWave(state, unit, action, shape, action.airHitIds);
       else {
         const targets = impactTargets(state, unit, action, shape);
@@ -1383,7 +1462,8 @@
       const flourishing = action.kind === 'flourish';
       const knock = flourishing ? undefined : shape.knock ?? 115;
       for (const contact of targets) {
-        const { target, x, y, dx, dy, guarded, flourishBlock, flourishBreak, blockedOnly } = contact;
+        const { target, x, y, dx, dy, guarded, flourishBlock, flourishBreak, blockedOnly,
+          shieldBlock, damageScale = 1 } = contact;
         if (flourishBlock || blockedOnly) {
           contacts.push({ target: target.index, x, y, dx, dy, amount: 0, guarded: true, flourishBlock });
           continue;
@@ -1391,15 +1471,15 @@
         const braced = target.profile.role === 'commander' && basicStrike(action) && shape.type !== 'sword_wave' &&
           (target.action?.attackStage || target.action?.aerial || target.action?.kind === 'skill');
         const unbalance = guarded && (shape.unbalance || shape.type === 'commander_sweep');
-        const stagger = flourishBreak ? Math.max(.34, shape.stagger ?? 0) : braced ? 0
+        const stagger = flourishBreak ? Math.max(.34, shape.stagger ?? 0) : braced || shieldBlock ? 0
           : unbalance ? (shape.unbalance ? .30 : .47) : shape.stagger ?? 0;
-        const reaction = flourishing ? null : guarded && !unbalance ? 'guard' : stagger > 0 ? 'stagger' : 'recoil';
+        const reaction = flourishing ? null : (guarded || shieldBlock) && !unbalance ? 'guard' : stagger > 0 ? 'stagger' : 'recoil';
         const drop = shape.slam && !guarded ? airHeight(target.reaction) : 0;
         const arrowScale = shape.type === 'arrow' ? target.profile.arrowDamageScale ?? 1 : 1;
         const structureScale = target.structure ? shape.structureScale ?? 1 : 1;
         const breakCrossbow = target.crossbow && shape.type !== 'arrow' && !lightAttack(action, shape) && distance(unit, target) < 150;
-        const amount = hit(state, target, { source: unit, x, y, dx, dy, damage: damage * arrowScale * structureScale,
-          knock: braced ? 0 : knock, stagger, guarded, reaction, unbalance, breakCrossbow });
+        const amount = hit(state, target, { source: unit, x, y, dx, dy, damage: damage * arrowScale * structureScale * damageScale,
+          knock: braced ? 0 : shieldBlock ? knock * shape.shieldScale : knock, stagger, guarded, reaction, unbalance, breakCrossbow });
         if (amount <= 0) continue;
         if (shape.lift && (!guarded || unbalance) && !target.dummy && target.reaction) {
           target.reaction.lift = shape.lift * (unbalance ? .55 : 1);
@@ -1407,7 +1487,7 @@
           if (shape.wave || shape.type === 'charge') target.reaction.tumble = true;
         }
         if (drop > 0) target.reaction.drop = drop;
-        contacts.push({ target: target.index, x, y, dx, dy, amount, guarded, reaction });
+        contacts.push({ target: target.index, x, y, dx, dy, amount, guarded: guarded || Boolean(shieldBlock), reaction });
       }
       const immediateWave = shape.wave?.type === 'sword_wave' && !shape.waveDelay;
       if (immediateWave) launchWave(state, unit, action, shape.wave, new Set(contacts.map(contact => contact.target)));
@@ -1425,6 +1505,7 @@
     if (unit.bannerBuff && unit.bannerBuff.until <= time) unit.bannerBuff = null;
     if (unit.flourish?.aiUntil <= time) unit.flourish = null;
     if (unit.bannerCooldown > 0) unit.bannerCooldown = decay(unit.bannerCooldown, dt);
+    if (unit.volleyCooldown > 0) unit.volleyCooldown = decay(unit.volleyCooldown, dt);
     if (unit.crossbowExit) {
       const exit = unit.crossbowExit;
       exit.left = decay(exit.left, dt);
@@ -1471,7 +1552,7 @@
     const action = unit.action;
     if (!action || action.charge) return;
     // When recovery ends this frame, normal movement will run in decide.
-    if (depthInput && action.attackStage && !action.mounted && unit.stagger <= 0 && (!action.hit || action.left > dt)) {
+    if (depthInput && !unit.profile.volley && action.attackStage && !action.mounted && unit.stagger <= 0 && (!action.hit || action.left > dt)) {
       stepDuringAttack(unit, depthInput, dt);
     }
     if (!action.hit) {
@@ -1798,6 +1879,21 @@
     const x = target.x - unit.x;
     const y = target.y - unit.y;
     const inReach = shape => contains(shape, { dx: facing }, x, y);
+    if (profile.volley) {
+      const aim = { dx: facing, dy: 0 };
+      const input = { x: facing };
+      if (inReach(profile.skill) && range <= arrowRange(unit, aim, profile.skill.range) &&
+          (target.profile.weapon !== 'shield' || target.facing === facing) &&
+          startAction(state, unit, 'skill', input)) return true;
+      if (range < profile.volley.range * .72 && Math.abs(y) < 22 + Math.abs(x) * .18 &&
+          startAction(state, unit, 'volley', input)) return true;
+      if (range < 155 && target.profile.weapon !== 'bow') {
+        const direction = { x: -x / (range || 1), y: -y / (range || 1) };
+        const room = nextGroundPoint(unit, unit.x + direction.x * 125, unit.y + direction.y * 125);
+        if (distance(unit, room) >= 85 && startAction(state, unit, 'dash', direction)) return true;
+      }
+      return false;
+    }
     if (profile.crossbow) {
       if (unit.crossbow) {
         if (range < closeRange || range > profile.crossbow.range) stopCrossbow(unit);
@@ -1863,6 +1959,15 @@
       walk(unit, input.x || 0, input.y || 0, unit.profile.speed * unit.profile.banner.moveScale, dt);
       return;
     }
+    if (controlled && unit.profile.volley && unit.action && !unit.action.mounted && unit.stagger <= 0) {
+      const { kind, hit } = unit.action;
+      const pace = kind === 'attack' ? hit ? 1 : unit.profile.attacks[0].moveScale
+        : kind === 'skill' && !hit ? unit.profile.skill.moveScale : 0;
+      if (pace) {
+        walk(unit, input.x || 0, input.y || 0, unit.profile.speed * pace * (unit.jump ? JUMP_MOVE_SCALE : 1), dt);
+        return;
+      }
+    }
     if (unit.action || unit.stagger > 0) return;
     if (unit.dash > 0) {
       const duration = Math.min(dt, unit.dash);
@@ -1890,7 +1995,7 @@
       }
       const moveScale = unit.jump ? JUMP_MOVE_SCALE : unit.medicine?.bandageLeft > 0 ? BANDAGE_MOVE_SCALE : 1;
       walk(unit, x, y, unit.profile.speed * moveScale, dt);
-      if (input.attack && (!unit.jump || unit.profile.crossbow)) startAction(state, unit, 'attack', input);
+      if (input.attack && (!unit.jump || unit.profile.crossbow || unit.profile.volley)) startAction(state, unit, 'attack', input);
       return;
     }
     if (unit.jump) return;
@@ -2247,7 +2352,7 @@
       const unit = player(state);
       if (input.auto || buffered.until < state.time || buffered.index !== unit.index || unit.stagger > 0) {
         clearInput(state);
-      } else if (!unit.action && !unit.dash) {
+      } else if (!unit.action && !unit.dash && (!buffered.waitForCooldown || unit.attackCooldown <= 0)) {
         clearInput(state);
         if (startAction(state, unit, buffered.kind, buffered.kind === 'dash' ? buffered : input) && buffered.followAttack) {
           startAction(state, unit, 'attack', input);

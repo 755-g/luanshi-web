@@ -624,7 +624,7 @@ test('frontier cavalry uses its lance on its assigned stockade when the approach
 test('all four armies start with four archers and can recruit more', () => {
   const state = freezeFrontier();
   for (const { side } of state.arena.camps) {
-    const archers = () => state.units.filter(unit => unit.side === side && unit.hp > 0 && unit.profile.weapon === 'bow');
+    const archers = () => state.units.filter(unit => unit.side === side && unit.hp > 0 && unit.profile.role === 'archer');
     const opening = archers();
     assert.equal(opening.length, 4);
     assert.ok(opening.every(unit => unit.maxHp === 210));
@@ -2654,10 +2654,12 @@ test('dummy practice supports repeated full commander combos against one station
   for (let frame = 0; frame < 360; frame++) {
     Battle.step(state, 1 / 60, { attack: true });
     for (const effect of impacts(state)) {
-      if (effect.hits) releases.set(effect.id, effect.attackStage);
+      if (effect.hits) releases.set(effect.id, effect);
     }
   }
-  assert.deepEqual([...releases.values()].slice(0, 10), [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]);
+  const hits = [...releases.values()];
+  assert.deepEqual(hits.slice(0, 10).map(hit => hit.attackStage), [1, 2, 3, 4, 5, 1, 2, 3, 4, 5]);
+  assert.deepEqual(hits.slice(0, 5).map(hit => hit.contacts[0].amount), [49, 68, 83, 186, 74]);
   assert.ok(dummy.hp > 100);
   assert.equal(state.phase, 'fighting');
   assert.deepEqual([dummy.x, dummy.y], anchor);
@@ -2983,7 +2985,6 @@ test('the commander buffers the spin into a forward landing strike and launches 
   assert.ok(Battle.airHeight(struck.reaction) > 30);
   step(state, .30);
   assert.equal(Battle.airHeight(struck.reaction), 0);
-  assert.ok(releases[4].shape.damage > releases[3].shape.damage * 2);
 });
 
 test('player attacks and skills keep their horizontal facing without tracking a target behind them', () => {
@@ -4608,11 +4609,11 @@ test('a commander AI duel completes and the tactician breaks melee contact befor
 });
 
 test('all four frontier armies get one commander with medicine outside the 18 soldiers', () => {
-  const keys = ['vanguard', 'tactician'];
+  const keys = Object.keys(Battle.commanders);
   const armies = ['ally', 'enemy', 'third', 'fourth'];
   const choices = Object.fromEntries(armies.slice(1).map(side => [side, new Set()]));
   let mixed = false;
-  for (const seed of [.19, .26, .37, .44, .56, .62, .72, .87]) {
+  for (const seed of [.05, .10, .20, .25, .40, .65, .70, .80]) {
     const options = { mode: 'frontier', player: 'tactician', random: () => seed };
     const state = Battle.create(options);
     const leaders = armies.map(side => state.units[state.frontier.armies[side].commander]);
@@ -4626,10 +4627,132 @@ test('all four frontier armies get one commander with medicine outside the 18 so
     assert.deepEqual(replay.units.filter(unit => unit.profile.commanderKey).map(unit => unit.profile.commanderKey),
       leaders.map(unit => unit.profile.commanderKey));
     const aiKeys = leaders.slice(1).map(unit => unit.profile.commanderKey);
-    mixed ||= new Set(aiKeys).size === 2;
+    mixed ||= new Set(aiKeys).size > 1;
     aiKeys.forEach((key, i) => choices[armies[i + 1]].add(key));
   }
-  assert.ok(mixed && Object.values(choices).every(keysForSide => keysForSide.size === 2));
+  assert.ok(mixed && Object.values(choices).every(keysForSide => keysForSide.size === keys.length));
+});
+
+test('the bow commander can be selected in battles and training', () => {
+  for (const mode of ['battle', 'dummy', 'duel', 'commander', 'frontier']) {
+    const state = Battle.create({ mode, player: 'bowmaster', opponent: 'bowmaster', lineup: 'both', random: () => .87 });
+    assert.equal(Battle.player(state).profile, Battle.commanders.bowmaster);
+    if (mode === 'battle' || mode === 'duel') assert.ok(state.units.some(unit => unit.side === 'enemy' &&
+      unit.profile === Battle.commanders.bowmaster));
+  }
+});
+
+test('the bow commander pierces in contact order and a frontal shield intercepts the arrow', () => {
+  for (const [shieldFacing, guard, shieldDamage, lastDamage] of [[-1, 0, 44, 0], [-1, 2, 22, 0], [1, 2, 146, 218]]) {
+    const state = Battle.create({ mode: 'commander', player: 'bowmaster' });
+    const [source, last, shield, first, ...others] = state.units;
+    Object.assign(source, { x: 210, y: 420 });
+    for (const target of state.units.slice(1)) Object.assign(target, { dummy: true, hp: 2000, maxHp: 2000 });
+    Object.assign(first, { x: 410, y: 420 });
+    Object.assign(shield, { x: 610, y: 420, facing: shieldFacing, guard });
+    Object.assign(last, { x: 1190, y: 420 });
+    others.forEach((unit, index) => Object.assign(unit, { x: 450 + index * 100, y: 520 }));
+    Battle.begin(state);
+    assert.ok(Battle.act(state, 'skill', { x: 1 }));
+    step(state, 1.2);
+    assert.deepEqual([first, shield, last].map(unit => 2000 - unit.hp), [336, shieldDamage, lastDamage]);
+    assert.ok(others.every(unit => unit.hp === 2000));
+  }
+});
+
+test('the bow commander releases three widening fans and halves only repeat hits in each round', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'bowmaster' });
+  const [source, target] = state.units;
+  Object.assign(target, { x: source.x + 80, y: source.y, profile: Battle.commanders.bowmaster });
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'volley', { x: 1 }));
+  const rounds = new Map();
+  const hits = new Map();
+  for (let i = 0; i < 48; i++) {
+    Battle.step(state, 1 / 60);
+    for (const arrow of state.arrows) {
+      if (!rounds.has(arrow.roundHits)) rounds.set(arrow.roundHits, new Set());
+      rounds.get(arrow.roundHits).add(arrow.dy);
+    }
+    for (const effect of impacts(state)) hits.set(effect.id, effect.contacts[0].amount);
+  }
+  assert.deepEqual([...rounds.values()].map(angles => angles.size), [5, 5, 5]);
+  const widest = [...rounds.values()].map(angles => Math.max(...angles));
+  assert.ok(widest[0] < widest[1] && widest[1] < widest[2]);
+  const amounts = [...hits.values()];
+  assert.equal(amounts.filter(amount => amount === 36).length, 3);
+  assert.equal(amounts.filter(amount => amount === 18).length, 12);
+  assert.equal(target.maxHp - target.hp, 324);
+  assert.equal(Battle.act(state, 'volley'), false);
+});
+
+test('the bow commander fans out to hit enemies on separate lanes', () => {
+  const state = Battle.create({ mode: 'commander', player: 'bowmaster' });
+  const [source, north, , south] = state.units;
+  for (const unit of state.units.slice(1)) Object.assign(unit, { x: 1280, dummy: true });
+  Object.assign(north, { x: source.x + 300, y: source.y - 54 });
+  Object.assign(south, { x: source.x + 300, y: source.y + 54 });
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'volley', { x: 1 }));
+  step(state, 1);
+  assert.ok(north.hp < north.maxHp);
+  assert.ok(south.hp < south.maxHp);
+});
+
+test('the bow commander can walk through a draw and roll out of recovery once the arrow is loose', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'bowmaster' });
+  const source = Battle.player(state);
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'attack'));
+  const startY = source.y;
+  step(state, .08, { y: 1 });
+  assert.ok(source.y > startY && source.y - startY < source.profile.speed * .08);
+  assert.equal(Battle.act(state, 'dash', { y: 1 }), false);
+  step(state, .11);
+  assert.ok(source.action.hit && state.arrows.length === 1);
+  const rollY = source.y;
+  assert.ok(Battle.act(state, 'dash', { y: 1 }));
+  assert.equal(source.action, null);
+  assert.equal(source.dashCooldown, Battle.DASH_COOLDOWN * .75);
+  step(state, .25);
+  assert.ok(source.y - rollY > 70);
+  assert.ok(Battle.act(state, 'attack'));
+});
+
+test('the bow commander buffs arrows at release, including individual volley rounds', () => {
+  for (const kind of ['attack', 'skill', 'volley']) {
+    const state = Battle.create({ mode: 'duel', player: 'bowmaster' });
+    const [source, target] = state.units;
+    target.dummy = true;
+    Battle.begin(state);
+    assert.ok(Battle.act(state, 'jump'));
+    if (kind === 'volley') step(state, .15);
+    assert.ok(Battle.act(state, kind, { x: 1 }));
+    step(state, .49);
+    assert.equal(state.arrows.length, kind === 'volley' ? 15 : 1);
+    const shape = kind === 'attack' ? source.profile.attacks[0].shape : source.profile[kind];
+    const boosted = state.arrows.filter(arrow => arrow.elevation > 0);
+    assert.equal(boosted.length, kind === 'volley' ? 10 : 1);
+    for (const arrow of boosted) {
+      assert.equal(arrow.shape.damage, (shape.damage ?? source.profile.damage) * 1.15);
+      assert.equal(arrow.shape.knock, shape.knock * 1.25);
+    }
+    const grounded = state.arrows.filter(arrow => !arrow.elevation);
+    assert.ok(grounded.every(arrow => arrow.shape.damage === shape.damage && arrow.shape.knock === shape.knock));
+  }
+});
+
+test('the bow commander buffers a jump shot during the last part of quick shot cooldown', () => {
+  const state = Battle.create({ mode: 'dummy', player: 'bowmaster' });
+  const source = Battle.player(state);
+  Battle.begin(state);
+  assert.ok(Battle.act(state, 'attack'));
+  step(state, .48);
+  assert.ok(!source.action && source.attackCooldown > 0);
+  assert.ok(Battle.act(state, 'jump'));
+  assert.ok(Battle.act(state, 'attack'));
+  step(state, .32);
+  assert.ok(state.arrows.some(arrow => arrow.elevation > 0));
 });
 
 test('frontier AI overrides, spectator exceptions and recruitment preserve commander slots', () => {

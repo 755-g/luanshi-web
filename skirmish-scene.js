@@ -6,6 +6,7 @@
   const spearman = globalThis.SkirmishSpearman;
   const shieldman = globalThis.SkirmishShieldman;
   const archer = globalThis.SkirmishArcher;
+  const bowCommanderSprite = globalThis.SkirmishBowCommander;
   const { ARROW_HEIGHT } = archer;
   const { WIDTH, HEIGHT } = rules;
   const byId = id => document.getElementById(id);
@@ -84,6 +85,7 @@
   const CAVALRY_CONTROLS = '骑兵持续奔跑，WASD 或方向键转向，J 骑枪轻刺，K 纵马冲锋，空格骑马跳跃';
   const COMMANDER_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 卷阵五枪，空中 J 下劈，K 横扫千军，长按 L 摇枪花，左 Shift 闪避';
   const TACTICIAN_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 惊鸿三剑，空中 J 后跃返射，K 破阵长虹，L 短按举旗或长按连弩，左 Shift 闪避';
+  const BOW_COMMANDER_CONTROLS = 'WASD 或方向键移动，J 快射，K 贯阵箭，L 连珠散射，左 Shift 翻滚，空格跳跃强化空中放出的箭';
   const MEDICINE_COLOR = '#a7edbf';
   const SPEAR_READY_TIP = 82;
   const SPEAR_THRUST_TIP = 59;
@@ -144,11 +146,12 @@
     for (const choice of trainingMode === 'duel' ? [playerChoice, opponentChoice] : [playerChoice]) {
       choice.add(new Option('白袍小将', 'commander'));
       choice.add(new Option('青衫剑帅', 'tactician'));
+      choice.add(new Option(rules.commanders.bowmaster.name, 'bowmaster'));
       choice.add(new Option('弓兵', 'bow'));
       if (trainingMode === 'duel') choice.add(new Option('骑兵', 'cavalry'));
     }
   }
-  if (trainingMode === 'dummy' || trainingMode === 'duel' || frontierMode) archer.load();
+  if (!drillMode) archer.load();
   let commanderRig;
   const tacticianRig = globalThis.SkirmishTactician?.create({ lockStepFeet: !frontierMode });
   if (frontierMode) tacticianRig?.load();
@@ -937,13 +940,18 @@
   function drawWarning(unit, shape, progress) {
     const action = unit.action;
     const tint = frontierMode ? sides[unit.side].color : unit.side === 'enemy' ? '#ff9877' : '#ffe49e';
+    const spread = shape.spreads?.[action.round];
     const line = shape.type === 'lunge' || shape.type === 'pierce' || shape.type === 'arrow' || shape.type === 'charge';
     ctx.save();
     ctx.scale(sx, sy);
     ctx.translate(unit.x, unit.y);
     ctx.rotate(Math.atan2(action.dy, action.dx));
     ctx.beginPath();
-    if (line) ctx.rect(0, -shape.width, shape.range, shape.width * 2);
+    if (spread) {
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, shape.range, -spread, spread);
+      ctx.closePath();
+    } else if (line) ctx.rect(0, -shape.width, shape.range, shape.width * 2);
     else {
       const angle = shape.width >= shape.range ? shape.angle : Math.min(shape.angle, Math.asin(shape.width / shape.range));
       ctx.moveTo(0, 0);
@@ -961,7 +969,12 @@
     ctx.setLineDash(progress < .68 ? [8, 6] : []);
     ctx.stroke();
     ctx.setLineDash([]);
-    if (line) {
+    if (spread) {
+      const front = shape.range * (.45 + progress * .55);
+      for (const angle of [-spread, -spread / 2, 0, spread / 2, spread]) {
+        strokeSegment(0, 0, Math.cos(angle) * front, Math.sin(angle) * front, tint, 1.7);
+      }
+    } else if (line) {
       const front = shape.range * Math.max(.08, progress);
       strokeSegment(0, 0, front, 0, tint, 3);
       for (let i = 1; i < 4; i++) {
@@ -1233,13 +1246,20 @@
     { from: -.79, to: 1, high: 78, low: 73, depth: .55, width: 22, duration: .23, join: .48 },
     { from: -.78, to: .92, high: 155, low: 29, depth: .93, width: 31, duration: .29, join: .77 },
   ];
+  const GROUND_SPEAR_ARCS = [
+    { from: -.68, to: .92, high: 72, low: 22, depth: .55, width: 8.5, duration: .135, join: .57 },
+    { from: -.89, to: .96, high: 25, low: 14, depth: .48, width: 8, duration: .14, join: .53 },
+    { from: -.95, to: .90, high: 64, low: 56, depth: .53, width: 10, duration: .15, join: .54 },
+    { from: -.55, to: .88, high: 93, low: 5, depth: .35, width: 7.5, duration: .135, join: .66 },
+    { from: -.91, to: .98, high: 74, low: 67, depth: .58, width: 11, duration: .15, join: .52 },
+  ];
 
-  function drawMountedSpearSweep(effect, age) {
-    const { shape, attackStage, dx } = effect;
-    const arc = MOUNTED_SPEAR_ARCS[attackStage - 1];
+  function drawVanguardSpearSweep(effect, age) {
+    const { shape, attackStage, dx, mounted } = effect;
+    const arc = (mounted ? MOUNTED_SPEAR_ARCS : GROUND_SPEAR_ARCS)[attackStage - 1];
     if (!arc || age >= arc.duration) return;
     const life = 1 - age / arc.duration;
-    const fade = life ** 1.6 * (reducedMotion ? .60 : 1);
+    const fade = life ** (mounted ? 1.6 : 1.42) * (reducedMotion ? .60 : 1) * (mounted ? 1 : .83);
     const tail = reducedMotion ? 0 : (1 - life) * .29;
     const count = 24;
     const edge = [];
@@ -1274,17 +1294,27 @@
       ctx.fill();
     }
 
+    function strokeArc(points, first, last, paint, weight) {
+      ctx.beginPath();
+      ctx.moveTo(...points[first]);
+      for (let i = first + 1; i <= last; i++) ctx.lineTo(...points[i]);
+      ctx.strokeStyle = paint;
+      ctx.lineWidth = weight * spriteScale;
+      ctx.stroke();
+    }
+
     ctx.save();
     ctx.translate(effect.x * sx, effect.y * sy);
     ctx.globalAlpha *= fade;
     if (!reducedMotion) {
       const scale = spriteScale * COMMANDER_SCALE;
-      const [spearX, spearY] = vanguardRig().mountedTip(attackStage);
+      const rig = vanguardRig();
+      const [spearX, spearY] = mounted ? rig.mountedTip(attackStage) : rig.groundTip(attackStage);
       const x = spearX * scale * facing;
       const y = spearY * scale;
       const [toX, toY] = ribbon[Math.round(count * arc.join)];
       const bendX = x + (toX - x) * .60 + 12 * facing * spriteScale;
-      const bendY = y + (toY - y) * .15 - (attackStage === 2 ? 13 : 5) * spriteScale;
+      const bendY = y + (toY - y) * .15 - (mounted && attackStage === 2 ? 13 : 5) * spriteScale;
       const strand = ctx.createLinearGradient(x, y, toX, toY);
       strand.addColorStop(0, '#ffffffbb');
       strand.addColorStop(.54, '#eaf4ff7f');
@@ -1292,7 +1322,8 @@
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.quadraticCurveTo(bendX, bendY, toX, toY);
-      ctx.quadraticCurveTo(bendX - 17 * facing * spriteScale, bendY + 21 * spriteScale, x, y);
+      const taper = (mounted ? 1 : .27) * spriteScale;
+      ctx.quadraticCurveTo(bendX - 17 * facing * taper, bendY + 21 * taper, x, y);
       ctx.fillStyle = strand;
       ctx.fill();
     }
@@ -1308,12 +1339,13 @@
     cuttingEdge.addColorStop(1, '#ffffff50');
     band(ribbon, glare);
     band(core, cuttingEdge);
-    ctx.lineWidth = 1.15 * spriteScale;
-    ctx.strokeStyle = cuttingEdge;
-    ctx.beginPath();
-    ctx.moveTo(...edge[3]);
-    for (let i = 4; i < count - 1; i++) ctx.lineTo(...edge[i]);
-    ctx.stroke();
+    strokeArc(edge, 3, count - 2, cuttingEdge, mounted ? 1.15 : 1.24);
+    if (!mounted && !reducedMotion) {
+      ctx.lineCap = 'round';
+      strokeArc(ribbon, 7, 17, '#d8ecff88', .62);
+      const glint = Math.round(count * (.47 + .20 * (1 - life)));
+      strokeArc(edge, glint - 1, glint + 1, '#ffffffec', 1.74);
+    }
     ctx.restore();
   }
 
@@ -1327,9 +1359,11 @@
     const progress = Math.max(0, Math.min(1, (effect.life - finishTime) / effect.duration));
     if (progress <= 0) return;
     if (vanguard) {
-      if (effect.mounted) drawMountedSpearSweep(effect, effect.duration * (1 - progress));
-      else if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
-      else if (shape.slam && !reducedMotion) {
+      if (effect.mounted || (spearAttack && effect.attackStage > 0)) {
+        drawVanguardSpearSweep(effect, effect.duration * (1 - progress));
+      }
+      if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
+      if (shape.slam && !reducedMotion) {
         const facing = Math.abs(effect.dx) > .1 ? Math.sign(effect.dx) : source.facing;
         drawSlam(effect, progress, facing);
       }
@@ -1599,16 +1633,20 @@
   function drawFlyingArrow(arrow) {
     const strong = arrow.kind === 'skill';
     const crossbow = arrow.kind === 'crossbow';
-    const tail = strong ? 84 : crossbow ? 58 : 43;
+    const commander = battle.units[arrow.source].profile.volley;
+    const tail = arrow.shape.pierceScale ? 128 : strong ? 84 : crossbow ? 58 : 43;
+    const height = commander ? bowCommanderSprite.arrowHeight(arrow) * COMMANDER_SCALE : ARROW_HEIGHT;
+    const lift = reducedMotion ? 0 : (arrow.elevation ?? 0) * COMMANDER_SCALE * Math.min(1, arrow.remaining / 290);
     ctx.save();
-    ctx.translate(arrow.x * sx, arrow.y * sy - ARROW_HEIGHT * spriteScale);
+    ctx.translate(arrow.x * sx, arrow.y * sy - (height + lift) * spriteScale);
     ctx.rotate(Math.atan2(arrow.dy * sy, arrow.dx * sx));
     ctx.scale(spriteScale, spriteScale);
     const trail = ctx.createLinearGradient(-tail, 0, 0, 0);
     trail.addColorStop(0, crossbow ? '#a8f2d800' : '#f5d3a000');
-    trail.addColorStop(1, crossbow ? '#a8f2d8c5' : strong ? '#ffcb75d9' : '#ffebbd8c');
-    strokeSegment(-tail, 0, 0, 0, trail, strong ? 3.4 : 2);
-    archer.drawArrow(ctx, 0, 0, crossbow ? 35 : 44, crossbow ? arrow.shape.color : strong ? '#f6d18e' : '#dce2d8');
+    trail.addColorStop(1, crossbow ? '#a8f2d8c5' : strong || arrow.elevation ? '#ffcb75d9' : '#ffebbd8c');
+    strokeSegment(-tail, 0, 0, 0, trail, arrow.shape.pierceScale ? 5 : strong ? 3.4 : 2);
+    archer.drawArrow(ctx, 0, 0, arrow.shape.pierceScale ? 64 : crossbow ? 35 : 44,
+      crossbow || commander ? arrow.shape.color : strong ? '#f6d18e' : '#dce2d8');
     ctx.restore();
   }
 
@@ -1701,6 +1739,16 @@
     return vanguardRig().draw(ctx, standing, reducedMotion, elevation, mounted, horseGait, lean);
   }
 
+  function drawArcher(unit, axis) {
+    const { action } = unit;
+    return archer.draw(ctx, unit.side, {
+      action, elapsed: finishTime, flash: unit.flash > finishTime,
+      aim: action ? Math.atan2(action.dy * sy, action.dx * sx * axis) : 0,
+      gait: battle.time * 16 + unit.index * .8, moving: unit.moving, dashing: unit.dash > 0,
+      recoil: impactPose(unit, axis), reducedMotion,
+    });
+  }
+
   function drawUnit(unit, active, opacity = 1) {
     drawBannerAura(unit);
     const x = unit.x * sx;
@@ -1727,7 +1775,8 @@
       return labelHeight * COMMANDER_SCALE;
     }
     if (unit.profile.role === 'commander') {
-      const commanderSprite = unit.profile.commanderKey === 'tactician' ? tacticianRig : vanguardRig();
+      const bowCommander = Boolean(unit.profile.volley);
+      const commanderSprite = bowCommander ? bowCommanderSprite : unit.profile.commanderKey === 'tactician' ? tacticianRig : vanguardRig();
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
       ctx.translate(x, y);
@@ -1765,8 +1814,13 @@
             pose = { ...pose, flourishRecoil: recoil * recoil };
           }
         }
-        air = unit.profile.commanderKey === 'tactician' ? drawTactician(pose, mounted ? 0 : height, mounted, horseGait, lean)
-          : commanderSprite.draw(ctx, pose, reducedMotion, mounted ? 0 : height, mounted, horseGait, lean);
+        if (bowCommander) {
+          const elevation = mounted || reducedMotion ? 0 : height;
+          air = bowCommanderSprite.draw(ctx, pose, reducedMotion, elevation, mounted, horseGait, battle.time);
+        } else {
+          air = unit.profile.commanderKey === 'tactician' ? drawTactician(pose, mounted ? 0 : height, mounted, horseGait, lean)
+            : commanderSprite.draw(ctx, pose, reducedMotion, mounted ? 0 : height, mounted, horseGait, lean);
+        }
       }
       ctx.restore();
       return (mounted ? 219 : 172) + lift + (air - horseOffset) * COMMANDER_SCALE;
@@ -1806,12 +1860,7 @@
     const stride = !reducedMotion && unit.moving ? Math.sin(battle.time * 16 + unit.index * .8) * 8 : 0;
     const bob = Math.abs(stride) * .28;
     if (unit.profile.weapon === 'bow') {
-      const height = archer.draw(ctx, unit.side, {
-        action, elapsed: finishTime, flash: unit.flash > finishTime,
-        aim: action ? Math.atan2(action.dy * sy, action.dx * sx * axis) : 0,
-        gait: battle.time * 16 + unit.index * .8, moving: unit.moving, dashing: unit.dash > 0,
-        recoil: impactPose(unit, axis), reducedMotion,
-      });
+      const height = drawArcher(unit, axis);
       ctx.restore();
       return height;
     }
@@ -1981,13 +2030,13 @@
   function drawLabel(unit, active, labels, modelHeight = 99) {
     const team = sides[unit.side];
     const action = unit.action;
-    const casting = action?.kind === 'skill' && !action.hit;
+    const casting = (action?.kind === 'skill' || action?.kind === 'volley') && !action.hit;
     const medicine = unit.medicine;
     const bandaging = medicine?.bandageLeft > 0;
     const resting = medicine?.campTime > 0;
     const treatment = bandaging || resting;
     const text = unit.brace >= 1 ? '已架枪' : unit.brace > 0 ? '架枪中' : bandaging ? '正在包扎' : resting ? '营帐养伤'
-      : casting ? unit.profile.skill.name : unit.stagger > 0 && !unit.dummy ? '踉跄' : unit.profile.name;
+      : casting ? unit.profile[action.kind].name : unit.stagger > 0 && !unit.dummy ? '踉跄' : unit.profile.name;
     const fontSize = Math.max(11, Math.round(15 * spriteScale));
     // Slide the nameplate behind the raised spear while it crosses overhead.
     const overhead = action?.aerial && !action.hit ? Math.sin(Math.PI * action.left / action.windup) ** 4 : 0;
@@ -2747,7 +2796,7 @@
         if (action.left > action.rush) {
           drawWarning(unit, rules.area(unit), 1 - (action.left - action.rush) / action.windup);
         }
-      } else if (action?.kind === 'skill' && !action.hit) {
+      } else if ((action?.kind === 'skill' || action?.kind === 'volley') && !action.hit) {
         drawWarning(unit, rules.area(unit), Math.max(0, Math.min(1, 1 - action.left / action.windup)));
       }
     }
@@ -3012,7 +3061,9 @@
     const mounted = rules.isMounted(battle, fighter);
     const cavalry = fighter?.profile.role === 'cavalry';
     const tactician = fighter?.profile.commanderKey === 'tactician';
+    const bowCommander = Boolean(fighter?.profile.volley);
     const bannerCooldown = cooldownText(fighter?.bannerCooldown);
+    const volleyCooldown = cooldownText(fighter?.volleyCooldown);
     const bannerActive = battle.phase === 'fighting' && rules.hasBannerBuff(battle, fighter);
     const crossbow = Boolean(fighter?.crossbow);
     const mountedJumping = Boolean(fighter?.jump?.mounted);
@@ -3032,7 +3083,7 @@
     const allyRallying = frontierMode ? battle.units.filter(u => u.side === 'ally' && u.hp > 0 && u.squadRole === 'RALLYING').length : 0;
     const frontierMeta = frontierMode ? `${battle.frontier.passBattleStarted}|${allyArmy.topTarget}|${allyArmy.criticalThreat?.node ?? ''}|${allyArmy.recruitTemplate?.key ?? ''}|${allyRallying}` : '';
     const medicineState = `${Boolean(medicine)}|${canBandage}|${bandaging}|${resting}|${readyForMedicine}|${fighter?.hp === fighter?.maxHp}`;
-    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${roster}|${recruitReady}|${frontierMeta}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter?.skillCooldown)}|${cooldownText(fighter?.dashCooldown)}|${cooldownText(fighter?.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}|${bannerCooldown}|${bannerActive}|${crossbow}`;
+    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${roster}|${recruitReady}|${frontierMeta}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter?.skillCooldown)}|${cooldownText(fighter?.dashCooldown)}|${cooldownText(fighter?.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}|${bannerCooldown}|${volleyCooldown}|${bannerActive}|${crossbow}`;
     if (snapshot === lastHUD) return;
     lastHUD = snapshot;
     const playing = battle.phase === 'fighting';
@@ -3116,16 +3167,17 @@
     }
     selected.textContent = aiDuel ? 'AI 对练 · 观战' : observing ? '观战' : `操控 · ${fighter.profile.name}${mounted ? '（骑乘）' : ''}`;
     byId('skirmish-move-label').textContent = cavalry ? '转向 · 持续奔跑' : '移动';
-    jumpHint.hidden = observing || mounted || !fighter.profile.airAttack;
-    jumpHint.lastElementChild.textContent = tactician ? '后跃返射' : '下劈';
+    jumpHint.hidden = observing || mounted || (!fighter.profile.airAttack && !bowCommander);
+    jumpHint.lastElementChild.textContent = bowCommander ? '重射' : tactician ? '后跃返射' : '下劈';
     horseJumpHint.hidden = observing || !mounted;
     flourishHint.hidden = observing || mounted || (!fighter.profile.flourish && !tactician);
     flourishHint.lastElementChild.textContent = tactician ? '短按举旗 / 长按连弩' : '长按摇枪花';
-    bannerButton.hidden = observing || mounted || !tactician;
+    bannerButton.hidden = observing || mounted || (!tactician && !bowCommander);
     bannerButton.disabled = !playing || showOverview || bannerButton.hidden;
     bannerButton.classList.toggle('is-rallied', bannerActive);
-    bannerButton.querySelector('b').textContent = crossbow ? fighter.profile.crossbow.name : '扬旗督战';
-    bannerStatus.textContent = bannerCooldown || (bannerActive ? '战意' : '');
+    bannerButton.querySelector('b').textContent = bowCommander ? fighter.profile.volley.name : crossbow ? fighter.profile.crossbow.name : '扬旗督战';
+    bannerButton.querySelector('small').textContent = bowCommander ? fighter.profile.volley.description : '短按举旗 / 长按连弩';
+    bannerStatus.textContent = bowCommander ? volleyCooldown : bannerCooldown || (bannerActive ? '战意' : '');
     mountHint.hidden = !frontierMode || observing || fighter.profile.role !== 'commander';
     mountHint.lastElementChild.textContent = mounted ? '下马' : '上下马';
     medicineButton.hidden = !medicine;
@@ -3135,7 +3187,7 @@
       : !medicine?.carried ? '靠近补给处领药' : mounted ? '下马后可包扎'
       : playing && fighter.hp === fighter.maxHp ? '生命已满' : '包扎恢复 25% 生命';
     medicineCount.textContent = readyForMedicine;
-    const controls = tactician ? TACTICIAN_CONTROLS : fighter.profile.commanderKey === 'vanguard' ? COMMANDER_CONTROLS
+    const controls = bowCommander ? BOW_COMMANDER_CONTROLS : tactician ? TACTICIAN_CONTROLS : fighter.profile.commanderKey === 'vanguard' ? COMMANDER_CONTROLS
       : cavalry ? CAVALRY_CONTROLS : TRAINING_CONTROLS;
     canvas.setAttribute('aria-label', aiDuel ? 'AI 对练，青方和赤方自动交手'
       : frontierMode ? `四军争关，${controls}，E 上下马，H 使用伤药，M 全图，R 征兵`
@@ -3145,11 +3197,13 @@
     const bow = fighter.profile.weapon === 'bow';
     buttons.attack.querySelector('b').textContent = bow || cavalry ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
       : attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : mounted ? rideCombo.NAME : tactician ? '惊鸿三剑' : '普攻';
-    buttons.attack.querySelector('small').textContent = bow ? '自动瞄准对手，可按住连射'
+    buttons.attack.querySelector('small').textContent = bowCommander && !mounted ? '慢步拉弓，可按住连射' : bow ? '自动瞄准对手，可按住连射'
       : cavalry ? '沿骑行方向轻刺，按住 J 可连续出枪' : '按住 J 或补按接招';
     buttons.skill.querySelector('b').textContent = fighter.profile.skill.name;
     buttons.skill.querySelector('small').textContent = fighter.profile.skill.description;
     buttons.dash.hidden = cavalry;
+    buttons.dash.querySelector('b').textContent = bowCommander ? '翻滚' : '闪避';
+    buttons.dash.querySelector('small').textContent = bowCommander ? '可取消快射后摇' : '快速位移';
     for (const [kind, button] of Object.entries(buttons)) {
       button.disabled = !playing || observing || showOverview ||
         (crossbow && kind !== 'dash') ||
@@ -3301,11 +3355,12 @@
       if (soundEnabled && effect.cheered) playSample(captureSounds.cheer, () => {});
       return;
     }
-    if (effect.cue === 'arrow' && effect.kind === 'crossbow') {
+    if (effect.cue === 'arrow' && (effect.kind === 'crossbow' || battle.units[effect.source].profile.volley)) {
       if (!soundEnabled || audio?.state !== 'running') return;
       const now = audio.currentTime;
-      tone(now, 'triangle', 680, 205, .12, .045);
-      breath(now + .008, 'highpass', 2650, .12, .054);
+      const heavy = effect.shape.pierceScale;
+      tone(now, 'triangle', heavy ? 440 : 680, heavy ? 102 : 205, .12, heavy ? .10 : .045);
+      breath(now + .008, 'highpass', heavy ? 1470 : 2650, .12, heavy ? .13 : .054);
       tone(now + .035, 'sine', 925, 520, .045, .065);
       return;
     }
@@ -3504,11 +3559,11 @@
       const heavy = shield || effect.attackStage === 3;
       const mountedSpear = commander && effect.mounted;
       const pause = sweep ? .090 : wave ? .018 : aerial ? .066 : mountedSpear ? [.034, .047, .078][effect.attackStage - 1]
-        : commander ? [.033, .047, .057, .074, .090][effect.attackStage - 1]
+        : commander ? [.033, .047, .036, .074, .058][effect.attackStage - 1]
         : skill ? (shield ? .080 : .061) : heavy ? .047 : .031;
       const force = sweep ? (solid ? 12 : contact ? 7 : 3.4) : wave ? (solid ? 4.8 : 2)
         : !solid ? (slam ? 3.2 : 2) : aerial ? 7.2 : mountedSpear ? [4, 5.1, 8.7][effect.attackStage - 1]
-        : commander ? [4, 4.8, 6, 8, 10][effect.attackStage - 1]
+        : commander ? [1.8, 2.2, 2.8, 4.8, 4.2][effect.attackStage - 1]
         : skill ? (shield ? 9.5 : 7.5) : heavy ? 6 : 4.5;
       hitPause = Math.max(hitPause, solid ? pause : contact ? .023 : 0);
       if (!reducedMotion && force >= shake * (shakeTime / SHAKE_DURATION)) {
@@ -3674,13 +3729,13 @@
       return;
     }
     if (battle.aiDuel && (battle.phase === 'fighting' || event.code !== 'Space')) return;
+    const profile = rules.player(battle)?.profile;
     if (event.code === 'KeyL') {
-      const profile = rules.player(battle)?.profile;
-      if ((!profile?.flourish && !profile?.crossbow) || (event.repeat && !keys.has('KeyL'))) return;
+      if ((!profile?.flourish && !profile?.crossbow && !profile?.volley) || (event.repeat && !keys.has('KeyL'))) return;
     }
     if (event.code === 'Space' && ['skirmish-start', 'skirmish-ai-start', 'skirmish-retry', 'skirmish-banner', 'frontier-spectator-speed'].includes(event.target.id)) return;
-    if (event.code === 'Space' && battle.phase === 'fighting' && !rules.player(battle)?.profile.airAttack && !rules.isMounted(battle) &&
-        event.target.closest?.('button, a')) return;
+    if (event.code === 'Space' && battle.phase === 'fighting' && !profile?.airAttack && !profile?.volley &&
+        !rules.isMounted(battle) && event.target.closest?.('button, a')) return;
     event.preventDefault();
     keys.add(event.code);
     if (event.repeat) return;
@@ -3691,7 +3746,10 @@
       else if (!result.hidden) restart(true);
     } else if (event.code === 'KeyJ') rules.act(battle, 'attack', inputDirection());
     else if (event.code === 'KeyK') rules.act(battle, 'skill', inputDirection());
-    else if (event.code === 'KeyL') rules.setFlourish(battle, true);
+    else if (event.code === 'KeyL') {
+      if (profile?.volley) rules.act(battle, 'volley', inputDirection());
+      else rules.setFlourish(battle, true);
+    }
     else if (event.code === 'ShiftLeft') rules.act(battle, 'dash', inputDirection());
     else if (event.code === 'KeyA' || event.code === 'ArrowLeft') rules.turn(battle, -1);
     else if (event.code === 'KeyD' || event.code === 'ArrowRight') rules.turn(battle, 1);
@@ -3745,7 +3803,8 @@
   frontierRecruit.addEventListener('click', () => rules.reinforce(battle));
   medicineButton.addEventListener('click', () => rules.bandage(battle));
   bannerButton.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0 || bannerButton.disabled || bannerPointer !== null) return;
+    if (!event.isPrimary || event.button !== 0 || bannerButton.disabled || bannerPointer !== null ||
+        rules.player(battle)?.profile.volley) return;
     prepareAudio();
     bannerPointer = event.pointerId;
     bannerButton.setPointerCapture(event.pointerId);
@@ -3761,9 +3820,11 @@
     });
   }
   bannerButton.addEventListener('click', event => {
-    if (event.detail !== 0 || bannerButton.disabled) return;
+    if (bannerButton.disabled) return;
+    const volley = rules.player(battle)?.profile.volley;
+    if (!volley && event.detail !== 0) return;
     prepareAudio();
-    rules.act(battle, 'banner');
+    rules.act(battle, volley ? 'volley' : 'banner', inputDirection());
   });
   soundToggle.addEventListener('click', () => {
     soundEnabled = !soundEnabled;
@@ -4076,7 +4137,8 @@
         const vanguard = unit.profile.commanderKey === 'vanguard';
         const distance = !unit.moving ? 0 : vanguard && unit.action ? Math.abs(dy) : Math.hypot(dx, dy);
         const retreating = (unit.flourish || unit.crossbow) && dx * unit.facing < 0;
-        const stride = vanguard ? vanguardRig().strideLength : tacticianRig?.strideLength ?? 108;
+        const stride = unit.profile.volley ? bowCommanderSprite.strideLength
+          : vanguard ? vanguardRig().strideLength : tacticianRig?.strideLength ?? 108;
         unit.phase = (unit.phase || 0) + 2 * Math.PI * (retreating ? -distance : distance) / (stride * spriteScale * COMMANDER_SCALE);
         const gait = distance > .001 ? (unit.action || unit.medicine?.bandageLeft > 0 ? .36 : unit.flourish || unit.crossbow ? .62 : 1) : 0;
         unit.gait = (unit.gait || 0) + (gait - (unit.gait || 0)) * Math.min(1, dt * 14);
