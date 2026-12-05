@@ -226,11 +226,11 @@
       }),
     }),
     attacks: [
-      { windup: .16, recovery: .12, shape: { name: '踏步斜扫', type: 'cleave', range: 163, angle: .52, width: SWEEP_WIDTH, advance: 12, damage: 49, knock: 29, stagger: .43, color: '#b7eaf3' } },
-      { windup: .17, recovery: .15, shape: { name: '贴地回枪', type: 'cleave', range: 201, angle: .73, width: 63, damage: 68, knock: 36, stagger: .64, color: '#b7eaf3' } },
-      { windup: .41, recovery: .065, shape: { name: '回身旋扫', type: 'cleave', range: 178, angle: .94, width: 76, advance: 16, damage: 83, knock: 44, stagger: .65, color: '#a5e9fc' } },
-      { windup: .39, recovery: .155, shape: { name: '腾空砸地', type: 'cleave', range: 148, angle: 1.03, width: 69, advance: 42, damage: 186, knock: 22, stagger: .75, slam: true, color: '#ffc986' } },
-      { windup: .40, recovery: .36, shape: { name: '踏地横抡', type: 'cleave', range: 215, angle: 1.05, width: 98, damage: 74, knock: 360, stagger: .64, lift: 43, flight: .52, finisher: true, color: '#ffe0a6' } },
+      { windup: .16, recovery: .12, shape: { name: '踏步斜扫', type: 'sector', range: 163, angle: .52, advance: 12, damage: 49, knock: 29, stagger: .43, color: '#b7eaf3' } },
+      { windup: .17, recovery: .15, shape: { name: '贴地回枪', type: 'sector', range: 201, angle: .73, damage: 68, knock: 36, stagger: .64, color: '#b7eaf3' } },
+      { windup: .41, recovery: .065, shape: { name: '回身旋扫', type: 'sector', range: 178, angle: .94, advance: 16, damage: 83, knock: 44, stagger: .65, color: '#a5e9fc' } },
+      { windup: .39, recovery: .155, shape: { name: '腾空砸地', type: 'sector', range: 148, angle: 1.03, advance: 42, damage: 186, knock: 22, stagger: .75, slam: true, color: '#ffc986' } },
+      { windup: .40, recovery: .36, shape: { name: '踏地横抡', type: 'sector', range: 215, angle: 1.05, damage: 74, knock: 360, stagger: .64, lift: 43, flight: .52, finisher: true, color: '#ffe0a6' } },
     ],
   };
 
@@ -275,16 +275,27 @@
     },
     mountedCombo: mountedCombo.tactician,
   };
+  const BOW_COMMANDER_DAMAGE = 52;
+  const commanderQuickShot = { ...quickShot, range: 490, width: 21, speed: 1120, knock: 54 };
   const bowCommander = {
     name: '游射弓将', role: 'commander', commanderKey: 'bowmaster', weapon: 'bow',
-    hp: 1450, speed: 305, reach: 490, damage: 52, interval: .60, aiPause: .28,
+    hp: 1450, speed: 305, reach: 490, damage: BOW_COMMANDER_DAMAGE, interval: .60, aiPause: .28,
     roll: { duration: ROLL_TIME, cooldown: DASH_COOLDOWN * .75 },
-    attacks: [{ windup: .18, recovery: .29, cooldown: .60, moveScale: .58,
-      shape: { ...quickShot, range: 490, width: 21, speed: 1120, knock: 54 } }],
+    attacks: [
+      { windup: .18, recovery: .33, shots: 2, interval: .50, moveScale: .58,
+        shape: { ...commanderQuickShot, name: '稳射' } },
+      { windup: .28, recovery: .44, moveScale: .58,
+        shape: { ...commanderQuickShot, name: '三箭齐发', spread: 8 * Math.PI / 180, repeatScale: .50 } },
+      { windup: .16, recovery: .24, shots: 2, interval: .25, moveScale: .58,
+        shape: { ...commanderQuickShot, name: '快射', damage: BOW_COMMANDER_DAMAGE * .65 } },
+      { windup: .46, recovery: .46, cooldown: 1.04, moveScale: .58,
+        shape: { ...commanderQuickShot, name: '重箭', range: 650, width: 25, speed: 1370, knock: 145,
+          damage: BOW_COMMANDER_DAMAGE * 1.90, heavy: true, pierceScale: .65, shieldScale: .30, color: '#ffda99' } },
+    ],
     skill: {
-      name: '贯阵箭', description: '超远贯穿，首敌重伤，正面盾牌截停', type: 'arrow', lockFacing: true,
+      name: '贯阵箭', description: '无视格挡和减伤，全额贯穿', type: 'arrow', lockFacing: true,
       range: 1020, width: 29, speed: 1620, damage: 280, knock: 210, stagger: .34, heavy: true,
-      pierceScale: .65, shieldScale: .30, windup: .46, recovery: .32, moveScale: .36, cooldown: 7.6, color: '#ffd185',
+      pierceScale: 1, ignoreDefense: true, windup: .46, recovery: .32, moveScale: .36, cooldown: 20, color: '#ffd185',
     },
     volley: {
       name: '连珠散射', description: '三轮扇射，每轮五箭', type: 'arrow',
@@ -767,12 +778,14 @@
 
   function turnAttack(unit, x) {
     const action = unit.action;
-    if (!x || unit.flourish || unit.crossbow || unit.jump?.mounted || unit.jump?.retreatDirection || action?.mounted ||
-        (action && !action.hit && (action.aerial || action.target !== undefined ||
-          action.kind === 'volley' || (action.kind === 'skill' && unit.profile.skill.lockFacing)))) return;
-    const facing = Math.sign(x);
-    if (unit.combo?.mounted && facing !== unit.facing) unit.combo = null;
-    unit.facing = facing;
+    if (!x || unit.flourish || unit.crossbow || unit.jump?.mounted || unit.jump?.retreatDirection) return;
+    if (action?.mounted) {
+      if (unit.profile === bowCommander) unit.facing = Math.sign(x);
+      return;
+    }
+    if (action && !action.hit && (action.aerial || action.target !== undefined ||
+        action.kind === 'volley' || (action.kind === 'skill' && unit.profile.skill.lockFacing))) return;
+    unit.facing = Math.sign(x);
     if (action && !action.hit) action.dx = unit.facing;
   }
 
@@ -903,9 +916,10 @@
     const dx = profile.role === 'cavalry' ? unit.dx : unit.facing;
     const dy = profile.role === 'cavalry' ? unit.dy : 0;
     const actionKind = tactician && kind === 'attack' ? aerial ? 'aerial' : mounted ? 'mounted' : kind : kind;
+    const shots = kind === 'volley' ? profile.volley.spreads.length : actionProfile.shots;
     unit.action = { kind: actionKind, attackStage, x: unit.x, y: unit.y, dx, dy,
       windup, left: windup, recovery, hit: false, chain,
-      ...(kind === 'volley' ? { round: 0 } : {}),
+      ...(shots ? { round: 0, shots, interval: actionProfile.interval } : {}),
       ...(backLeap ? { airOrigin: { x: unit.x, y: unit.y } } : {}),
       ...(mounted ? { mounted } : {}), ...(aerial ? { aerial, jumpProgress, diveHeight, diveRise } : {}) };
     if (actionProfile.shape?.autoAim) {
@@ -953,7 +967,8 @@
     const followUp = kind === 'attack' && action.attackStage > 0 && action.attackStage < attackList(unit).length;
     if (!followUp && (!action.hit || action.left > BUFFER_RECOVERY)) return false;
     if (kind !== 'dash') turnAttack(unit, input?.x);
-    const remaining = action.left + (action.hit ? 0 : action.recovery);
+    const laterShots = action.shots ? action.shots - action.round - 1 : 0;
+    const remaining = action.left + (action.hit ? 0 : action.recovery + laterShots * (action.interval ?? 0));
     state.buffered = { index: unit.index, kind, x: input?.x || 0, y: input?.y || 0,
       until: state.time + (followUp ? remaining + BUFFER_LIFETIME : BUFFER_LIFETIME) };
     return true;
@@ -993,7 +1008,8 @@
   function contains(shape, direction, x, y) {
     const along = direction.dx * x + (shape.mountedThrust ? direction.dy * y : 0);
     const across = shape.mountedThrust ? direction.dx * y - direction.dy * x : y;
-    if ((!shape.flank && along <= 0) || Math.abs(across) > (shape.width ?? SWEEP_WIDTH)) return false;
+    if (!shape.flank && along <= 0) return false;
+    if (shape.type !== 'sector' && Math.abs(across) > (shape.width ?? SWEEP_WIDTH)) return false;
     if (shape.type === 'pierce' || shape.type === 'lunge' || shape.type === 'arrow') {
       return along <= shape.range;
     }
@@ -1004,10 +1020,10 @@
   const basicStrike = action => action.kind === 'attack' || action.kind === 'mounted';
   const lightAttack = (action, shape) => basicStrike(action) && !shape.heavy && !shape.slam && !shape.finisher;
 
-  function hit(state, target, { source, x, y, dx, dy, damage, knock, stagger, guarded, reaction, unbalance, breakCrossbow }) {
+  function hit(state, target, { source, x, y, dx, dy, damage, knock, stagger, guarded, reaction, unbalance, breakCrossbow, ignoreDefense }) {
     const banner = tacticianCommander.banner;
     if (hasBannerBuff(state, source)) damage *= banner.damageBonus;
-    if (hasBannerBuff(state, target)) damage *= banner.damageTaken;
+    if (!ignoreDefense && hasBannerBuff(state, target)) damage *= banner.damageTaken;
     const damageAfterGuard = Math.round(guarded ? damage * .5 : damage);
     const applied = target.dummy ? damageAfterGuard : Math.min(damageAfterGuard, target.hp);
     if (applied === 0) return 0;
@@ -1053,7 +1069,8 @@
       if (target.side === unit.side || target.hp <= 0 || (shape.unitOnly && target.structure) || excluded?.has(target.index)) continue;
       const fortification = state.frontier && target.structure;
       const point = fortification
-        ? frontier.fortificationContact(action, unit, target, Math.hypot(shape.range, shape.width ?? SWEEP_WIDTH), within)
+        ? frontier.fortificationContact(action, unit, target,
+          shape.type === 'sector' ? shape.range : Math.hypot(shape.range, shape.width ?? SWEEP_WIDTH), within)
         : target;
       if (!point || (!fortification && (!within(point) || (state.frontier && !frontier.canFight(action, target, unit))))) continue;
       const x = point.x - action.x;
@@ -1093,12 +1110,14 @@
   }
 
   function aimArrow(unit, target) {
+    const { action } = unit;
     const x = target.x - unit.x;
     const y = target.y - unit.y;
     const length = Math.hypot(x, y);
     if (!length) return;
-    unit.facing = Math.sign(x) || unit.facing;
-    Object.assign(unit.action, { dx: x / length, dy: y / length, facing: unit.facing });
+    const facing = Math.sign(x) || unit.facing;
+    if (!action.mounted) unit.facing = facing;
+    Object.assign(action, { dx: x / length, dy: y / length, facing });
   }
 
   function arrowRange(unit, direction, range, origin = unit) {
@@ -1132,21 +1151,24 @@
     const { dx, dy, kind, attackStage } = action;
     const target = state.units[action.target];
     const origin = target?.hp > 0 ? Math.min(ARROW_ORIGIN, distance(unit, target) * .9) : ARROW_ORIGIN;
+    const rearShot = action.mounted && action.facing === -unit.facing;
     const elevation = unit.profile.volley ? jumpHeight(unit.jump) : 0;
     if (elevation > 0) {
       shape = { ...shape, damage: (shape.damage ?? unit.profile.damage) * AIR_ARROW_DAMAGE_SCALE,
         knock: shape.knock * AIR_ARROW_KNOCK_SCALE };
     }
-    const roundHits = kind === 'volley' ? new Set() : null;
-    const angles = roundHits ? [-1, -.5, 0, .5, 1] : [0];
+    const roundHits = shape.repeatScale ? new Set() : null;
+    const angles = shape.spreads ? [-1, -.5, 0, .5, 1] : shape.spread ? [0, -1, 1] : [0];
+    const spread = shape.spreads?.[action.round] ?? shape.spread ?? 0;
     for (const angle of angles) {
-      const spread = roundHits ? angle * shape.spreads[action.round] : 0;
-      const shot = { dx: dx * Math.cos(spread) - dy * Math.sin(spread), dy: dy * Math.cos(spread) + dx * Math.sin(spread) };
+      const offset = angle * spread;
+      const shot = { dx: dx * Math.cos(offset) - dy * Math.sin(offset), dy: dy * Math.cos(offset) + dx * Math.sin(offset) };
       const range = roundHits ? arrowRange(unit, shot, shape.range) : shape.range;
       if (range <= origin) continue;
       state.arrows.push({ source: unit.index, kind, attackStage, shape, ...shot,
         x: x + shot.dx * origin, y: y + shot.dy * origin, remaining: range - origin,
         ...(action.mounted ? { mounted: true } : {}),
+        ...(rearShot ? { rearShot: true } : {}),
         ...(elevation > 0 ? { elevation } : {}), ...(shape.pierceScale ? { hitIds: new Set() } : {}),
         ...(roundHits ? { roundHits } : {}) });
     }
@@ -1257,8 +1279,8 @@
       function releaseContact(target) {
         const flourishBlock = target.flourish && !shape.heavy && -dx * target.facing >= Math.cos(target.profile.flourish.angle);
         const shield = target.profile.weapon === 'shield';
-        const shieldBlock = Boolean(hitIds && shield && -dx * target.facing > 0);
-        const guarded = target.guard > 0 && (!hitIds || !shield || shieldBlock);
+        const shieldBlock = Boolean(!shape.ignoreDefense && hitIds && shield && -dx * target.facing > 0);
+        const guarded = !shape.ignoreDefense && target.guard > 0 && (!hitIds || !shield || shieldBlock);
         const pierceScale = hitIds?.size ? shape.pierceScale : 1;
         const repeatScale = roundHits?.has(target.index) ? shape.repeatScale : 1;
         const damageScale = pierceScale * repeatScale * (shieldBlock ? shape.shieldScale : 1);
@@ -1417,21 +1439,24 @@
         if (action.left <= 0) unit.action = null;
         continue;
       }
-      if (action.target !== undefined) {
+      const mountedBow = action.mounted && unit.profile === bowCommander;
+      if (action.target !== undefined || (mountedBow && action.left <= 1e-8)) {
         const locked = state.units[action.target];
-        const target = locked.hp > 0 ? locked : nearest(state, unit);
+        const target = locked?.hp > 0 ? locked : nearest(state, unit);
         if (target) {
           action.target = target.index;
           aimArrow(unit, target);
+        } else if (mountedBow) {
+          Object.assign(action, { dx: unit.facing, dy: 0, facing: unit.facing });
         }
       }
       if (action.left > 1e-8) continue;
       const shape = area(unit);
       if (shape.type === 'arrow') {
         looseArrow(state, unit, action, shape);
-        if (action.kind === 'volley' && ++action.round < shape.spreads.length) {
-          action.windup = shape.interval;
-          action.left += shape.interval;
+        if (action.shots && ++action.round < action.shots) {
+          action.windup = action.interval;
+          action.left += action.interval;
           continue;
         }
       } else if (shape.type === 'banner') applyBanner(state, unit, controlled);
@@ -1475,11 +1500,12 @@
           : unbalance ? (shape.unbalance ? .30 : .47) : shape.stagger ?? 0;
         const reaction = flourishing ? null : (guarded || shieldBlock) && !unbalance ? 'guard' : stagger > 0 ? 'stagger' : 'recoil';
         const drop = shape.slam && !guarded ? airHeight(target.reaction) : 0;
-        const arrowScale = shape.type === 'arrow' ? target.profile.arrowDamageScale ?? 1 : 1;
+        const arrowScale = shape.type === 'arrow' && !shape.ignoreDefense ? target.profile.arrowDamageScale ?? 1 : 1;
         const structureScale = target.structure ? shape.structureScale ?? 1 : 1;
         const breakCrossbow = target.crossbow && shape.type !== 'arrow' && !lightAttack(action, shape) && distance(unit, target) < 150;
         const amount = hit(state, target, { source: unit, x, y, dx, dy, damage: damage * arrowScale * structureScale * damageScale,
-          knock: braced ? 0 : shieldBlock ? knock * shape.shieldScale : knock, stagger, guarded, reaction, unbalance, breakCrossbow });
+          knock: braced ? 0 : shieldBlock ? knock * shape.shieldScale : knock, stagger, guarded, reaction, unbalance, breakCrossbow,
+          ignoreDefense: shape.ignoreDefense });
         if (amount <= 0) continue;
         if (shape.lift && (!guarded || unbalance) && !target.dummy && target.reaction) {
           target.reaction.lift = shape.lift * (unbalance ? .55 : 1);
@@ -1591,15 +1617,14 @@
   }
 
   function mountedHorizontalInput(unit, x) {
-    if (!x || Math.sign(x) === unit.facing) return x;
-    if (unit.action?.mounted) return 0;
-    if (unit.combo?.mounted) unit.combo = null;
-    return x;
+    return unit.action?.mounted && x * unit.facing < 0 ? 0 : x;
   }
 
   function ride(unit, input, dt) {
     if (unit.hp <= 0 || unit.stagger > 0) return;
-    walk(unit, mountedHorizontalInput(unit, input.x || 0), input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt, null);
+    const x = input.x || 0;
+    const steering = unit.profile === bowCommander ? x : mountedHorizontalInput(unit, x);
+    walk(unit, steering, input.y || 0, unit.profile.speed * MOUNT_SPEED_SCALE, dt, null);
   }
 
   function gallop(unit, speed, dt) {
@@ -1882,8 +1907,9 @@
     if (profile.volley) {
       const aim = { dx: facing, dy: 0 };
       const input = { x: facing };
+      if (unit.combo && range <= profile.attacks[unit.combo.stage - 1].shape.range * .89 &&
+          startAction(state, unit, 'attack', input)) return true;
       if (inReach(profile.skill) && range <= arrowRange(unit, aim, profile.skill.range) &&
-          (target.profile.weapon !== 'shield' || target.facing === facing) &&
           startAction(state, unit, 'skill', input)) return true;
       if (range < profile.volley.range * .72 && Math.abs(y) < 22 + Math.abs(x) * .18 &&
           startAction(state, unit, 'volley', input)) return true;
@@ -2211,13 +2237,13 @@
     return paths;
   }
 
-  function clearCavalryPaths(paths, units) {
+  function clearCavalryPaths(paths, units, commander) {
     for (const [rider, { x, y, dx, dy, reach }] of paths) {
       if (rider.hp <= 0) continue;
       const nx = -dy;
       const ny = dx;
       for (const ally of units) {
-        if (ally.side !== rider.side || ally.hp <= 0 || ally.structure || ally.dummy || paths.has(ally)) continue;
+        if (ally === commander || ally.side !== rider.side || ally.hp <= 0 || ally.structure || ally.dummy || paths.has(ally)) continue;
         const along = (ally.x - x) * dx + (ally.y - y) * dy;
         if (along < 0 || along > reach + BODY_GAP) continue;
         const across = (ally.x - x) * nx + (ally.y - y) * ny;
@@ -2255,7 +2281,40 @@
     }
   }
 
-  function separate(units, positions, strides, time, riderPaths) {
+  function clearCommanderSpace(commander, units, start) {
+    const travelX = commander.x - start.x;
+    const travelY = commander.y - start.y;
+    const stride = Math.hypot(travelX, travelY);
+    for (const ally of units) {
+      if (ally === commander || ally.side !== commander.side || ally.dummy) continue;
+      const x = ally.x - commander.x;
+      const y = ally.y - commander.y;
+      const range = Math.hypot(x, y);
+      if (range >= BODY_GAP || (commander.field.frontier && !frontier.canFight(commander, ally))) continue;
+
+      const outwardX = range > .001 ? x / range : 1;
+      const outwardY = range > .001 ? y / range : 0;
+      const nx = stride > .001 ? -travelY / stride : outwardX;
+      const ny = stride > .001 ? travelX / stride : outwardY;
+      const across = x * nx + y * ny;
+      // Clear the player's line of travel, using the other side when terrain blocks the push.
+      const edge = Math.sqrt(BODY_GAP ** 2 - range ** 2 + across ** 2) * (Math.sign(across) || 1);
+      const sidestep = offset => nextGroundPoint(ally, ally.x + nx * offset, ally.y + ny * offset, false);
+      let point = sidestep(edge - across);
+      if (distance(commander, point) < BODY_GAP - .001) {
+        const otherSide = sidestep(-edge - across);
+        if (distance(commander, otherSide) > distance(commander, point)) point = otherSide;
+        if (distance(commander, point) < BODY_GAP - .001) {
+          const push = BODY_GAP - range;
+          const outward = nextGroundPoint(ally, ally.x + outwardX * push, ally.y + outwardY * push, false);
+          if (distance(commander, outward) > distance(commander, point)) point = outward;
+        }
+      }
+      move(ally, point.x - ally.x, point.y - ally.y);
+    }
+  }
+
+  function separate(units, positions, strides, time, riderPaths, commander) {
     for (let first = 0; first < units.length - 1; first++) {
       const a = units[first];
       if (a.hp <= 0 || a.structure) continue;
@@ -2268,7 +2327,7 @@
         if (y >= BODY_GAP || y <= -BODY_GAP) continue;
         let range = Math.hypot(x, y);
         if (range >= BODY_GAP) continue;
-        if (a.side === b.side && (riderPaths?.has(a) || riderPaths?.has(b))) continue;
+        if (a.side === b.side && (a === commander || b === commander || riderPaths?.has(a) || riderPaths?.has(b))) continue;
         if (a.side === b.side && !a.dummy && !b.dummy && yieldToAlly(a, b, positions, strides, time)) {
           x = b.x - a.x;
           y = b.y - a.y;
@@ -2294,6 +2353,7 @@
     }
     const controlled = player(state);
     if (state.aiDuel || !controlled) input = { auto: true };
+    const playerStart = !input.auto && { x: controlled.x, y: controlled.y };
     state.time += dt;
     const flourishHeld = !input.auto && input.flourish;
     if (!input.auto && !flourishHeld) setFlourish(state, false);
@@ -2362,6 +2422,9 @@
     const positions = state.units.map(({ x, y }) => ({ x, y }));
     const activeUnits = state.units.filter(unit => unit.hp > 0);
     const activeActors = activeUnits.filter(unit => !unit.structure);
+    const selected = input.auto ? null : player(state);
+    const playerCommander = selected?.profile.role === 'commander' ? selected : null;
+    if (playerCommander) finishAllyPass(state, playerCommander, positions, false);
     const strides = [];
     for (const unit of activeActors) {
       const onFoot = !unit.dash && !unit.jump && !isMounted(state, unit);
@@ -2372,8 +2435,12 @@
         if (x !== unit.x || y !== unit.y) strides[unit.index] = { x: unit.x - x, y: unit.y - y };
       }
     }
-    separate(activeActors, positions, strides, state.time, riderPaths);
-    if (riderPaths?.size) clearCavalryPaths(riderPaths, activeActors);
+    separate(activeActors, positions, strides, state.time, riderPaths, playerCommander);
+    if (riderPaths?.size) clearCavalryPaths(riderPaths, activeActors, playerCommander);
+    if (playerCommander) {
+      const start = playerCommander === controlled ? playerStart : positions[playerCommander.index];
+      clearCommanderSpace(playerCommander, activeActors, start);
+    }
     if (state.frontier) {
       for (const unit of activeActors) {
         if (!unit.medicine) continue;

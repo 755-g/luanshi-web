@@ -85,7 +85,7 @@
   const CAVALRY_CONTROLS = '骑兵持续奔跑，WASD 或方向键转向，J 骑枪轻刺，K 纵马冲锋，空格骑马跳跃';
   const COMMANDER_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 卷阵五枪，空中 J 下劈，K 横扫千军，长按 L 摇枪花，左 Shift 闪避';
   const TACTICIAN_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 惊鸿三剑，空中 J 后跃返射，K 破阵长虹，L 短按举旗或长按连弩，左 Shift 闪避';
-  const BOW_COMMANDER_CONTROLS = 'WASD 或方向键移动，J 快射，K 贯阵箭，L 连珠散射，左 Shift 翻滚，空格跳跃强化空中放出的箭';
+  const BOW_COMMANDER_CONTROLS = 'WASD 或方向键移动，J 四段连射，K 贯阵箭，L 连珠散射，左 Shift 翻滚，空格跳跃强化空中放出的箭';
   const MEDICINE_COLOR = '#a7edbf';
   const SPEAR_READY_TIP = 82;
   const SPEAR_THRUST_TIP = 59;
@@ -1247,11 +1247,11 @@
     { from: -.78, to: .92, high: 155, low: 29, depth: .93, width: 31, duration: .29, join: .77 },
   ];
   const GROUND_SPEAR_ARCS = [
-    { from: -.68, to: .92, high: 72, low: 22, depth: .55, width: 8.5, duration: .135, join: .57 },
-    { from: -.89, to: .96, high: 25, low: 14, depth: .48, width: 8, duration: .14, join: .53 },
-    { from: -.95, to: .90, high: 64, low: 56, depth: .53, width: 10, duration: .15, join: .54 },
-    { from: -.55, to: .88, high: 93, low: 5, depth: .35, width: 7.5, duration: .135, join: .66 },
-    { from: -.91, to: .98, high: 74, low: 67, depth: .58, width: 11, duration: .15, join: .52 },
+    { high: 72, low: 22, depth: .55, width: 8.5, duration: .135, join: .57 },
+    { high: 25, low: 14, depth: .48, width: 8, duration: .14, join: .53 },
+    { high: 64, low: 56, depth: .53, width: 10, duration: .15, join: .54 },
+    { high: 93, low: 5, depth: .35, width: 7.5, duration: .135, join: .66 },
+    { high: 74, low: 67, depth: .58, width: 11, duration: .15, join: .52 },
   ];
 
   function drawVanguardSpearSweep(effect, age) {
@@ -1266,11 +1266,11 @@
     const core = [];
     const ribbon = [];
     const facing = Math.sign(dx);
-    // Set the ellipse endpoints by their combat angles so the rear sweep
-    // can wrap past the rider without exceeding the flank it actually reaches.
-    const angleOnEllipse = angle => Math.atan2(shape.range * Math.sin(angle), shape.width * Math.cos(angle));
-    const start = angleOnEllipse(shape.angle * arc.from);
-    const end = angleOnEllipse(shape.angle * arc.to);
+    // Convert the combat angle to the arc's parameter before projecting depth.
+    const depthRadius = shape.type === 'sector' ? shape.range : shape.width;
+    const angleOnEllipse = angle => Math.atan2(shape.range * Math.sin(angle), depthRadius * Math.cos(angle));
+    const start = angleOnEllipse(shape.angle * (arc.from ?? -1));
+    const end = angleOnEllipse(shape.angle * (arc.to ?? 1));
     for (let i = 0; i <= count; i++) {
       const u = i / count;
       const t = tail + (1 - tail) * u;
@@ -1279,9 +1279,9 @@
       const y = Math.sin(angle) * sy * arc.depth;
       const height = (arc.high + (arc.low - arc.high) * t ** 1.35) * spriteScale;
       const weight = Math.sin(Math.PI * u) ** 1.18 * arc.width * (.65 + .35 * life);
-      edge.push([x * shape.range, y * shape.width - height]);
-      core.push([x * (shape.range - weight * .21), y * (shape.width - weight * .17) - height + weight * .17 * spriteScale]);
-      ribbon.push([x * (shape.range - weight), y * (shape.width - weight * .58) - height + weight * .66 * spriteScale]);
+      edge.push([x * shape.range, y * depthRadius - height]);
+      core.push([x * (shape.range - weight * .21), y * (depthRadius - weight * .17) - height + weight * .17 * spriteScale]);
+      ribbon.push([x * (shape.range - weight), y * (depthRadius - weight * .58) - height + weight * .66 * spriteScale]);
     }
 
     function band(inner, paint) {
@@ -1631,20 +1631,25 @@
   }
 
   function drawFlyingArrow(arrow) {
-    const strong = arrow.kind === 'skill';
+    const strong = arrow.kind === 'skill' || arrow.shape.heavy;
     const crossbow = arrow.kind === 'crossbow';
     const commander = battle.units[arrow.source].profile.volley;
     const tail = arrow.shape.pierceScale ? 128 : strong ? 84 : crossbow ? 58 : 43;
     const height = commander ? bowCommanderSprite.arrowHeight(arrow) * COMMANDER_SCALE : ARROW_HEIGHT;
     const lift = reducedMotion ? 0 : (arrow.elevation ?? 0) * COMMANDER_SCALE * Math.min(1, arrow.remaining / 290);
+    // Start at the extended bow and ease into the projectile's world position.
+    const travel = arrow.shape.range - arrow.remaining;
+    const release = arrow.rearShot ? Math.max(0, Math.min(1, (160 - travel) / 124)) * COMMANDER_SCALE : 0;
     ctx.save();
-    ctx.translate(arrow.x * sx, arrow.y * sy - (height + lift) * spriteScale);
+    ctx.translate(arrow.x * sx + Math.sign(arrow.dx) * 48 * release * spriteScale,
+      arrow.y * sy - (height + lift + 10 * release) * spriteScale);
     ctx.rotate(Math.atan2(arrow.dy * sy, arrow.dx * sx));
     ctx.scale(spriteScale, spriteScale);
     const trail = ctx.createLinearGradient(-tail, 0, 0, 0);
     trail.addColorStop(0, crossbow ? '#a8f2d800' : '#f5d3a000');
     trail.addColorStop(1, crossbow ? '#a8f2d8c5' : strong || arrow.elevation ? '#ffcb75d9' : '#ffebbd8c');
     strokeSegment(-tail, 0, 0, 0, trail, arrow.shape.pierceScale ? 5 : strong ? 3.4 : 2);
+    if (commander && arrow.kind === 'attack') ctx.scale(1.15, 1.15);
     archer.drawArrow(ctx, 0, 0, arrow.shape.pierceScale ? 64 : crossbow ? 35 : 44,
       crossbow || commander ? arrow.shape.color : strong ? '#f6d18e' : '#dce2d8');
     ctx.restore();
@@ -1758,7 +1763,7 @@
     const lift = reducedMotion || (mounted && !cavalry) ? 0 : rules.airHeight(unit.reaction);
     const y = unit.y * sy - (mounted ? 0 : lift) * spriteScale;
     const action = unit.action;
-    const axis = cavalry ? unit.facing : action?.facing ?? action?.dx ?? unit.facing;
+    const axis = mounted ? unit.facing : action?.facing ?? action?.dx ?? unit.facing;
     if (cavalry) {
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
@@ -3193,17 +3198,19 @@
       : frontierMode ? `四军争关，${controls}，E 上下马，H 使用伤药，M 全图，R 征兵`
       : trainingMode ? controls : `${controls}，数字 1 或 2 换将`);
     const rideCombo = fighter.profile.mountedCombo ?? mountedCombo;
-    const attackCount = mounted && !cavalry ? rideCombo.attacks.length : fighter.profile.attacks.length;
+    const attackCount = mounted && !cavalry && !bowCommander ? rideCombo.attacks.length : fighter.profile.attacks.length;
     const bow = fighter.profile.weapon === 'bow';
-    buttons.attack.querySelector('b').textContent = bow || cavalry ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
+    buttons.attack.querySelector('b').textContent = bowCommander ? (attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : '四段连射')
+      : bow || cavalry ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
       : attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : mounted ? rideCombo.NAME : tactician ? '惊鸿三剑' : '普攻';
-    buttons.attack.querySelector('small').textContent = bowCommander && !mounted ? '慢步拉弓，可按住连射' : bow ? '自动瞄准对手，可按住连射'
+    buttons.attack.querySelector('small').textContent = bowCommander ? (mounted ? '按住连射，自动回身' : '点按接段，长按连射')
+      : bow ? '自动瞄准对手，可按住连射'
       : cavalry ? '沿骑行方向轻刺，按住 J 可连续出枪' : '按住 J 或补按接招';
     buttons.skill.querySelector('b').textContent = fighter.profile.skill.name;
     buttons.skill.querySelector('small').textContent = fighter.profile.skill.description;
     buttons.dash.hidden = cavalry;
     buttons.dash.querySelector('b').textContent = bowCommander ? '翻滚' : '闪避';
-    buttons.dash.querySelector('small').textContent = bowCommander ? '可取消快射后摇' : '快速位移';
+    buttons.dash.querySelector('small').textContent = bowCommander ? '可取消普攻后摇' : '快速位移';
     for (const [kind, button] of Object.entries(buttons)) {
       button.disabled = !playing || observing || showOverview ||
         (crossbow && kind !== 'dash') ||
@@ -3556,7 +3563,7 @@
       const shield = effect.shape.type === 'shield_bash';
       const skill = effect.kind === 'skill';
       const commander = battle.units[effect.source].profile.commanderKey === 'vanguard' && effect.attackStage > 0;
-      const heavy = shield || effect.attackStage === 3;
+      const heavy = shield || (effect.shape.type === 'arrow' ? effect.shape.heavy : effect.attackStage === 3);
       const mountedSpear = commander && effect.mounted;
       const pause = sweep ? .090 : wave ? .018 : aerial ? .066 : mountedSpear ? [.034, .047, .078][effect.attackStage - 1]
         : commander ? [.033, .047, .036, .074, .058][effect.attackStage - 1]
@@ -3565,7 +3572,9 @@
         : !solid ? (slam ? 3.2 : 2) : aerial ? 7.2 : mountedSpear ? [4, 5.1, 8.7][effect.attackStage - 1]
         : commander ? [1.8, 2.2, 2.8, 4.8, 4.2][effect.attackStage - 1]
         : skill ? (shield ? 9.5 : 7.5) : heavy ? 6 : 4.5;
-      hitPause = Math.max(hitPause, solid ? pause : contact ? .023 : 0);
+      if (!(effect.mounted && effect.shape.type === 'arrow')) {
+        hitPause = Math.max(hitPause, solid ? pause : contact ? .023 : 0);
+      }
       if (!reducedMotion && force >= shake * (shakeTime / SHAKE_DURATION)) {
         shakeTime = SHAKE_DURATION;
         shake = force;

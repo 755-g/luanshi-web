@@ -27,6 +27,9 @@
       [217, 275], [662, 275], [1105, 275], [1556, 276],
       [218, 720], [662, 720], [1107, 720], [1550, 720],
     ] },
+    'mounted-rear': { scale: .21, columns: [0, 622, 1261], rows: [0, 624, 1247], pins: [
+      [413, 408], [1026, 408], [416, 1035], [1026, 1035],
+    ] },
   };
   const reins = [[276, 243], [722, 247], [1165, 247], [1607, 250]];
   const frames = {
@@ -54,8 +57,10 @@
 
   function shotFrame(track, action, reducedMotion) {
     const marks = frames[track];
-    if (reducedMotion) return action.hit ? marks.indexOf(1) : 0;
-    const progress = action.hit ? 1 + fraction(action.left, action.recovery) : fraction(action.left, action.windup);
+    const draw = fraction(action.left, action.windup);
+    const repeatedRelease = action.round > 0 && draw < .28;
+    if (reducedMotion) return action.hit || repeatedRelease ? marks.indexOf(1) : 0;
+    const progress = action.hit ? 1 + fraction(action.left, action.recovery) : repeatedRelease ? 1 : draw;
     return frameAt(marks, progress);
   }
 
@@ -69,21 +74,19 @@
   function selectFrame(unit, reducedMotion, mounted, horseGait, time) {
     const { action, jump } = unit;
     if (mounted) {
-      const index = action?.mounted ? 4 + shotFrame('mounted', action, reducedMotion)
-        : mountedCarry(unit, reducedMotion, horseGait);
-      return ['mounted', index];
+      if (!action?.mounted) return ['mounted', mountedCarry(unit, reducedMotion, horseGait)];
+      const shot = shotFrame('mounted', action, reducedMotion);
+      if (action.facing === -unit.facing && images['mounted-rear'].naturalWidth) return ['mounted-rear', shot];
+      return ['mounted', 4 + shot];
     }
     if (unit.dash > 0) {
       const progress = fraction(unit.dash, unit.profile.roll.duration);
       return ['motion', reducedMotion ? 0 : frameAt(frames.roll, progress)];
     }
     if (action) {
-      // Each repeated release is the first cel of the next volley interval.
-      const volleyRelease = action.kind === 'volley' && action.round > 0 && !action.hit &&
-        fraction(action.left, action.windup) < .28;
-      if (jump) return ['motion', 8 + (volleyRelease ? 2 : shotFrame('air', action, reducedMotion))];
-      const track = action.kind === 'skill' ? 'heavy' : 'quick';
-      return [track, volleyRelease ? 4 : shotFrame(track, action, reducedMotion)];
+      if (jump) return ['motion', 8 + shotFrame('air', action, reducedMotion)];
+      const track = action.kind === 'skill' || action.attackStage === 4 ? 'heavy' : 'quick';
+      return [track, shotFrame(track, action, reducedMotion)];
     }
     if (jump) {
       const progress = fraction(jump.left, jump.duration);
@@ -112,13 +115,15 @@
     }
     const image = images[name];
     if (!image.naturalWidth) return elevation;
-    const { pins, rows, scale } = sheets[name];
+    const { columns, pins, rows, scale } = sheets[name];
     const [pinX, pinY] = pins[index];
-    const column = index % 4;
-    const row = Math.floor(index / 4);
-    const left = Math.round(image.naturalWidth * column / 4);
+    const columnCount = columns ? columns.length - 1 : 4;
+    const column = index % columnCount;
+    const row = Math.floor(index / columnCount);
+    const left = columns?.[column] ?? Math.round(image.naturalWidth * column / columnCount);
+    const right = columns?.[column + 1] ?? Math.round(image.naturalWidth * (column + 1) / columnCount);
     const top = rows[row];
-    const width = Math.round(image.naturalWidth * (column + 1) / 4) - left;
+    const width = right - left;
     const height = rows[row + 1] - top;
     const anchor = mounted ? globalThis.SkirmishHorse.saddle : { x: 0, y: -elevation };
     ctx.save();
@@ -132,7 +137,7 @@
   function arrowHeight(arrow) {
     if (arrow.mounted) return 126;
     if (arrow.elevation) return 66;
-    return arrow.kind === 'skill' ? 79 : 86;
+    return arrow.shape.heavy ? 79 : 86;
   }
 
   globalThis.SkirmishBowCommander = { draw, load, reinGrip, strideLength, arrowHeight };

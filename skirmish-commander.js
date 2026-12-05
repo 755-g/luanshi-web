@@ -4,6 +4,7 @@
   const CELL_WIDTH = 512;
   const FINISH_SETTLE = .63;
   const STRIDE_LENGTH = 112;
+  const STIRRUP_DEPTH = 38;
   const TAU = Math.PI * 2;
   const sheets = [
     ['ground', 360, 2.70], ['cuts-a', 360, 2.70], ['cuts-b', 360, 2.70],
@@ -171,8 +172,17 @@
       const t = fraction(unit.jump.left, unit.jump.duration);
       return { frame: t < .21 ? rider[2] : t < .71 ? rider[3] : riderLink[7], reins: true };
     }
-    const step = Math.floor(cycle(unit.horseCycle || 0) * 4);
-    return { frame: rider[horseGait > .58 ? [1, 2, 2, 1][step] : 0], reins: true };
+    if (!horseGait) return { frame: rider[0], reins: true };
+    // The saddle peaks near the end of the stride. The knees give as it rises,
+    // and the shoulders follow a little later while the boots stay near the irons.
+    const stride = ((unit.horseCycle ?? 0) - .81) * TAU;
+    const seatDrop = horseGait * (-.9 + 1.7 * Math.cos(stride));
+    const carry = {
+      seatDrop,
+      stretch: 1 - seatDrop / STIRRUP_DEPTH,
+      shear: -horseGait * (.105 + .044 * Math.sin(stride)),
+    };
+    return { frame: rider[0], reins: true, carry };
   }
 
   function swingFrame(track, action, reducedMotion) {
@@ -277,9 +287,13 @@
 
     function reinGrip(unit, reducedMotion, horseGait, jumpLean) {
       if (unit.action?.mounted) return null;
-      const { frame, reins } = mountedFrame(unit, reducedMotion, horseGait);
+      const { frame, reins, carry } = mountedFrame(unit, reducedMotion, horseGait);
       if (!reins) return null;
-      const [x, y] = frame.point;
+      let [x, y] = frame.point;
+      if (carry) {
+        x += y * carry.shear;
+        y = y * carry.stretch + carry.seatDrop;
+      }
       const seat = saddle();
       const angle = tilt(reducedMotion, horseGait, jumpLean);
       return { x: seat.x + x * Math.cos(angle) - y * Math.sin(angle),
@@ -287,7 +301,7 @@
     }
 
     function draw(ctx, unit, reducedMotion, elevation = 0, mounted = false, horseGait = 0, jumpLean = 0, behindHorse = false) {
-      const { frame, lift = 0, trail, age, recoil = 0, pitch = 0, stretch = 1 } =
+      const { frame, lift = 0, trail, age, recoil = 0, pitch = 0, stretch = 1, carry } =
         selectFrame(unit, reducedMotion, mounted, horseGait, performance.now() / 1000);
       const air = elevation + lift;
       const image = images[frame.sheet];
@@ -298,6 +312,7 @@
         const seat = saddle();
         ctx.translate(seat.x, seat.y - air);
         ctx.rotate(tilt(reducedMotion, horseGait, jumpLean) + pitch);
+        if (carry) ctx.transform(1, 0, carry.shear, carry.stretch, 0, carry.seatDrop);
       } else {
         ctx.translate(reducedMotion ? 0 : -4 * recoil, -air);
         if (frame.shear || stretch !== 1) ctx.transform(1, 0, frame.shear ?? 0, stretch, 0, 0);
