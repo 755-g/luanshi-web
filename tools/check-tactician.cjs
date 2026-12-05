@@ -711,7 +711,7 @@ async function main() {
   const tempRoot = path.resolve(tmpdir());
   const browser = await chromiumPath();
   const profile = await mkdtemp(path.join(tempRoot, 'sanguo-check-'));
-  const scripts = ['frontier', 'mounted-combo', 'charge-drill', 'frontier-cavalry', 'rules', 'rig', 'commander', 'horse'];
+  const scripts = ['frontier', 'mounted-combo', 'charge-drill', 'frontier-cavalry', 'traffic', 'rules', 'rig', 'commander', 'horse'];
   const checkPage = '<!doctype html><meta charset="utf-8"><body>' +
     scripts.map(name => '<script src="/skirmish-' + name + '.js"></script>').join('') +
     '<script src="/layout.js"></script><script>(' + renderInBrowser.toString() + ')().catch(error => ' +

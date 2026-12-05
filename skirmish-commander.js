@@ -135,6 +135,8 @@
   ];
   const skill = { wind: [[0, extra[0]], [.30, extra[1]], [.77, link[6]]], contact: extra[2],
     follow: [[.34, extra[3]], [.81, ground[0]]], from: extra[1], bend: 46, heavy: true };
+  const spearCounter = { wind: [[0, extra[4]], [.22, link[0]], [.65, link[4]]], contact: extra[2],
+    follow: [[.43, link[4]], [.77, extra[5]]], from: link[0], bend: -16 };
   const aerial = { wind: [[0, b[8]], [.29, link[7]], [.58, b[9]]], contact: b[10],
     follow: [[.32, b[11]], [.76, ground[0]]], from: link[7], bend: -22, heavy: true };
   const mountedSwings = [
@@ -199,8 +201,13 @@
 
   function selectFrame(unit, reducedMotion, mounted, horseGait, now) {
     if (!mounted && (unit.hp <= 0 || unit.falling)) return { frame: extra[11] };
-    const { action, combo, jump, flourish, flourishExit, phase = 0, gait = 0 } = unit;
+    const { action, combo, jump, flourish, flourishExit, spearGuard, phase = 0, gait = 0 } = unit;
     const stage = action?.attackStage;
+    if (!mounted && action?.kind === 'counter') {
+      const pose = swingFrame(spearCounter, action, reducedMotion);
+      if (!action.hit) pose.recoil = 1.5 * Math.max(0, 1 - pose.progress / .42) ** 2;
+      return pose;
+    }
     const track = mounted ? action?.mounted && mountedSwings[stage - 1]
       : action?.aerial ? aerial : action?.kind === 'skill' ? skill : swings[stage - 1];
     if (track) {
@@ -222,6 +229,7 @@
       const t = fraction(jump.left, jump.duration);
       return { frame: ground[t < .14 ? 8 : t < .51 ? 9 : t < .89 ? 10 : 11] };
     }
+    if (spearGuard) return { frame: !reducedMotion && spearGuard.age < .055 ? extra[5] : extra[4] };
     if (flourish || flourishExit?.weight > .52) {
       const index = reducedMotion ? 1 : Math.floor(cycle((flourish ?? flourishExit).phase) * 4);
       return { frame: extra[4 + index], recoil: unit.flourishRecoil };

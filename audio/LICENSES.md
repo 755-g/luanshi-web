@@ -63,3 +63,19 @@
 ## 弓箭命中音效
 
 `arrow-hit.wav` 取自 SFXMint 的 AI 生成音效 [Flesh Arrow Impact 01](https://sfxmint.com/sounds/arrow-impact-01)，许可为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。游戏使用原始下载文件 `sfxmint-arrow-impact-01.wav`，仅重命名，格式为 44.1 kHz、16 位、双声道 PCM WAV。
+
+## 贯阵箭破风音效
+
+`arrow-pierce.wav` 使用 `flourish-shoulder.wav` 的竹棍破风录音作为两层错位、变速的风声底材。原始录音为 Iwan “qubodup” Gabovitch 的 `swosh-22.flac`，许可为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)，来源见上方摇枪花音效。弓弦瞬态、下降的风啸和低频尾音均为本项目程序合成。混音时做了滤波、淡出和峰值调整。成品 0.58 秒，44.1 kHz、16 位、单声道 PCM WAV。
+
+## 游射弓将普攻与连珠散射音效
+
+以下音效取自 brendan89 的 [Regular Arrow Shot](https://freesound.org/people/brendan89/sounds/321552/)，为木弓录音，许可为 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。从[公开音频预览](https://cdn.freesound.org/previews/321/321552_5488813-hq.mp3)裁取约 0.77 至 1.03 秒间的放箭声，按用途调整片段长度、播放速度和峰值，并做轻度低频滤除及短淡入淡出。成品为 44.1 kHz、16 位、单声道 PCM WAV。
+
+| 游戏文件 | 用途 |
+| --- | --- |
+| `arrow-steady.wav` | 稳射，每支箭一声短弦响 |
+| `arrow-triple.wav` | 三箭齐发，单次较响的离弦声 |
+| `arrow-quick.wav` | 快射，每支箭一声较短的离弦声 |
+| `arrow-heavy.wav` | 普攻收尾重箭，略微放慢的离弦声 |
+| `arrow-volley.wav` | 连珠散射，每轮一次，播放速度略有变化 |

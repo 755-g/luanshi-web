@@ -471,6 +471,12 @@
     return next ? pointBefore(contact, tangent, next.t) : tangent;
   }
 
+  function canStand(unit, position) {
+    const land = boundaryPoint(position.x, position.y);
+    return distanceSquared(land, position) <= .001 ** 2 && barrierSets[closedGates(unit)].every(obstacle =>
+      distanceSquared(position, obstacle) >= (obstacle.radius + BODY_CLEARANCE) ** 2);
+  }
+
   const canFight = (from, to, unit = from, target = to) =>
     !firstBank(from, to) && !firstObstacle(from, to, 0, closedGates(unit, target));
 
@@ -1029,7 +1035,10 @@
 
     const closeToPost = dest < posts.length && inPost(points[dest], unit, POST_APPROACH_BUFFER);
     const escortGoal = closeToPost ? null : formationEscortWaypoint(state, unit, dest);
-    if (escortGoal) return waypoint(unit, escortGoal, dest);
+    if (escortGoal) {
+      if (unit.march?.destination !== dest) march(state, unit, dest);
+      return waypoint(unit, escortGoal, dest);
+    }
     return march(state, unit, dest);
   }
 
@@ -1095,14 +1104,19 @@
     const army = armies[unit.side];
     const urgentNode = army.criticalThreat?.node;
     const attackNode = army.attackCamp ? homeNodeOf(army.attackCamp) : null;
+    const { camp } = unit;
+    const { wallSlope } = camp.gate ?? camp.headquarters;
+    const outside = soldier => camp.facing * (soldier.x - camp.x - wallSlope * (soldier.y - camp.y));
+    const leavingCamp = outside(unit) < 600;
     let escort;
     let bestPriority = 0;
     let bestDistance = Infinity;
     for (const soldier of alive) {
       if (soldier.side !== unit.side || soldier.structure || soldier.profile.role === 'commander') continue;
-      const priority = urgentNode !== undefined && soldier.targetNode === urgentNode ? 4
+      let priority = urgentNode !== undefined && soldier.targetNode === urgentNode ? 4
         : soldier.squadRole === 'FIELD_SQUAD' ? (attackNode !== null && soldier.targetNode === attackNode ? 3 : 2)
         : soldier.squadRole === 'RESERVE_FORK' ? 1 : 0;
+      if (priority > 0 && priority < 4 && leavingCamp && outside(soldier) > 145) priority += .5;
       const gap = distanceSquared(unit, soldier);
       if (!priority || priority < bestPriority || (priority === bestPriority && gap >= bestDistance)) continue;
       escort = soldier;
@@ -2025,7 +2039,7 @@
         (automatic && state.time < army.recruitAt)) return 0;
     const interval = 15 - .375 * Math.min(24, Math.max(0, army.grain - RECRUIT_COST));
     if (state.time - army.lastRecruitTime < interval) return 0;
-    const count = Math.min(3, ARMY_CAP - soldierCount(state, side));
+    const count = Math.min(3, ARMY_CAP - soldierCount(state, side) - (army.pendingRecruits?.length ?? 0));
     return army.grain >= count * SOLDIER_COST ? Math.max(0, count) : 0;
   }
 
@@ -2041,7 +2055,7 @@
 
   const api = { arena, cavalryArena, cavalryOpeningOrders, ARMY_SIZE, ARMY_CAP, GRAIN_CAP, GATE_HP, RECRUIT_COST, CAPTURE_TIME, CAPTURE_SALUTE_TIME, TIME_LIMIT,
     DISPATCH_CONFIG, PERSONAS, RECRUIT_TEMPLATES, roadNodes,
-    boundaryPoint, travel, canFight, projectileRange, projectileBarrier, fortificationContact, postOutline, inPost, medicineAvailable,
+    boundaryPoint, travel, canStand, canFight, projectileRange, projectileBarrier, fortificationContact, postOutline, inPost, medicineAvailable,
     deployment, gateOpen, create, nextFrontierRandom, objective, commanderObjective, commanderRetreat, commanderAidStation,
     tick, soldierCount, availableRecruits, reserveRecruits, supplyIncome,
     reinforcementPlan, rallyPost, reserveRallyStation, getSafeRallyNode, attackTarget, unitTargetCampSide, computeHostileDijkstra,
