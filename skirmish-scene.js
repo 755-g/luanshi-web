@@ -6,6 +6,7 @@
   const spearman = globalThis.SkirmishSpearman;
   const shieldman = globalThis.SkirmishShieldman;
   const archer = globalThis.SkirmishArcher;
+  const bowCommanderSprite = globalThis.SkirmishBowCommander;
   const { ARROW_HEIGHT } = archer;
   const { WIDTH, HEIGHT } = rules;
   const byId = id => document.getElementById(id);
@@ -32,6 +33,9 @@
   const bannerButton = byId('skirmish-banner');
   const bannerStatus = bannerButton.querySelector('output');
   const mountHint = byId('skirmish-mount-hint');
+  const horseStatus = byId('frontier-horse-status');
+  const horseReadout = byId('frontier-horse-readout');
+  const horseRevive = byId('frontier-horse-revive');
   const horseJumpHint = byId('skirmish-horse-jump-hint');
   const medicineButton = byId('skirmish-medicine');
   const medicineLabel = medicineButton.querySelector('b');
@@ -39,12 +43,21 @@
   const medicineCount = medicineButton.querySelector('output');
   const soundToggle = byId('skirmish-sound');
   const buttons = Object.fromEntries(['attack', 'skill', 'dash'].map(kind => [kind, byId(`skirmish-${kind}`)]));
+  const lan = globalThis.FrontierLan;
+  const localSide = () => lan?.side() ?? 'ally';
+  let renderedRound = '';
   const query = new URLSearchParams(location.search);
   const trainingQuery = query.get('training');
   const cavalryTest = query.get('level') === 'frontier-cavalry';
-  const frontierMode = cavalryTest || query.get('level') === 'frontier';
-  const spectatorMode = cavalryTest || (frontierMode && query.get('spectator') === '1');
+  const frontierMode = Boolean(lan) || cavalryTest || query.get('level') === 'frontier';
+  const spectatorMode = !lan && (cavalryTest || (frontierMode && query.get('spectator') === '1'));
   const frontier = globalThis.SkirmishFrontier;
+  const ecology = globalThis.SkirmishFrontierEcology;
+  const { STANCES } = globalThis.SkirmishFrontierStrategist;
+  const frontierAssets = frontierMode && !cavalryTest ? globalThis.SkirmishFrontierAssets?.create() : null;
+  const ecologyView = globalThis.SkirmishFrontierEcologyView.create(frontierAssets, ecology.BEASTS);
+  let lastEconomy = '';
+  frontierAssets?.load().then(() => { lastEconomy = ''; }).catch(() => {});
   const landScale = frontierMode ? .5 : 1;
   const commanderMode = frontierMode || trainingQuery === 'commander';
   const trainingMode = !frontierMode && ['dummy', 'duel', 'commander', 'charge'].includes(trainingQuery) ? trainingQuery : null;
@@ -60,9 +73,24 @@
   const arenaChoice = byId('skirmish-arena');
   const objective = byId('skirmish-objective');
   const frontierTools = byId('frontier-tools');
+  const frontierEconomy = byId('frontier-economy');
+  const fieldOrderKeys = { KeyZ: 'advance', KeyX: 'hold', KeyC: 'withdraw', KeyV: 'auto' };
+  const stanceKeys = ['focus', 'wall', 'skirmish'];
+  const economyButtons = frontierMode && !spectatorMode ? makeEconomyOrders() : [];
+  const economyBuildings = frontierMode && !cavalryTest
+    ? Object.values(frontier.arena.economyBuildings).flatMap(Object.values) : [];
   const frontierMapToggle = byId('frontier-map-toggle');
   const spectatorSpeedButton = byId('frontier-spectator-speed');
   const frontierRecruit = byId('frontier-recruit');
+  const frontierSwitch = byId('frontier-switch-control');
+  const fieldOrders = byId('frontier-field-orders');
+  const fieldOrderButtons = [...fieldOrders.querySelectorAll('[data-field-order]')];
+  const stanceButtons = [...fieldOrders.querySelectorAll('[data-stance]')];
+  const stanceCooldown = byId('frontier-stance-cooldown');
+  const orderHint = byId('frontier-order-hint');
+  let orderHintUntil = 0;
+  const combatActions = byId('skirmish-combat-actions');
+  const strategistHint = byId('frontier-strategist-hint');
   const cavalryFollowButton = byId('frontier-follow-cavalry');
   const cavalrySlowButton = byId('frontier-slow-cavalry');
   arenaChoice.value = query.get('arena') === 'ford' ? 'ford' : 'plain';
@@ -84,6 +112,7 @@
   const CAVALRY_CONTROLS = '骑兵持续奔跑，WASD 或方向键转向，J 骑枪轻刺，K 纵马冲锋，空格骑马跳跃';
   const COMMANDER_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 卷阵五枪，空中 J 下劈，K 横扫千军，长按 L 摇枪花，左 Shift 闪避';
   const TACTICIAN_CONTROLS = 'WASD 或方向键移动，空格跳跃，J 惊鸿三剑，空中 J 后跃返射，K 破阵长虹，L 短按举旗或长按连弩，左 Shift 闪避';
+  const BOW_COMMANDER_CONTROLS = 'WASD 或方向键移动，J 快射，K 贯阵箭，L 连珠散射，左 Shift 翻滚，空格跳跃强化空中放出的箭';
   const MEDICINE_COLOR = '#a7edbf';
   const SPEAR_READY_TIP = 82;
   const SPEAR_THRUST_TIP = 59;
@@ -98,6 +127,7 @@
     enemy: { color: '#f59c85', dark: '#58312c', cloth: '#a85546', armor: '#89675a' },
     third: { color: '#bdb2ed', dark: '#373252', cloth: '#6b5c98', armor: '#77708b' },
     fourth: { color: '#f3ca79', dark: '#573f20', cloth: '#ad813d', armor: '#958062' },
+    garrison: { color: '#ded0ac', dark: '#3f3b36', cloth: '#746556', armor: '#736b5e' },
   };
   const keys = new Set();
   let bannerPointer = null;
@@ -125,6 +155,7 @@
     hit: { volume: .65, voices: [] },
     block: { volume: .54, voices: [] },
   };
+  const arrowSounds = { hit: { volume: .68, voices: [] } };
   const dashSounds = { slide: { volume: .40, voices: [] } };
   const flourishSounds = {
     shoulder: { volume: .39, voices: [] },
@@ -132,7 +163,7 @@
   };
   const captureSounds = { cheer: { volume: .62, voices: [] } };
   const openingSounds = { drums: { volume: 1, voices: [] } };
-  const soundSets = { spear: spearSounds, lunge: lungeSounds, sword: swordSounds, shield: shieldSounds,
+  const soundSets = { spear: spearSounds, lunge: lungeSounds, sword: swordSounds, shield: shieldSounds, arrow: arrowSounds,
     dash: dashSounds, flourish: flourishSounds, ...(frontierMode ? { capture: captureSounds, opening: openingSounds } : {}) };
   // Start each recording just before the blade accelerates through the shoulder and waist turns.
   const flourishSwings = [[.28, flourishSounds.shoulder], [1.34, flourishSounds.waist]];
@@ -143,17 +174,15 @@
     for (const choice of trainingMode === 'duel' ? [playerChoice, opponentChoice] : [playerChoice]) {
       choice.add(new Option('白袍小将', 'commander'));
       choice.add(new Option('青衫剑帅', 'tactician'));
-    }
-  }
-  if (trainingMode === 'duel' || frontierMode) archer.load();
-  if (trainingMode === 'duel') {
-    for (const choice of [playerChoice, opponentChoice]) {
+      choice.add(new Option(rules.commanders.bowmaster.name, 'bowmaster'));
       choice.add(new Option('弓兵', 'bow'));
-      choice.add(new Option('骑兵', 'cavalry'));
+      if (trainingMode === 'duel') choice.add(new Option('骑兵', 'cavalry'));
     }
   }
+  if (!drillMode) archer.load();
   let commanderRig;
-  const tacticianRig = globalThis.SkirmishTactician?.create();
+  const tacticianRig = globalThis.SkirmishTactician?.create({ lockStepFeet: !frontierMode });
+  if (frontierMode) tacticianRig?.load();
   let battle = createBattle();
   const cameraHeight = frontierMode ? 810 : battle.arena.height ?? HEIGHT;
   const fordArt = new Image();
@@ -196,24 +225,21 @@
     [488, 206, 52, 'sage'], [528, 253, 48, 'stones'],
   ];
   const vergePatches = frontierMode ? makeFrontierVergePatches(battle.arena) : [];
-  const stockadeArt = {};
-  // Stone feet of the two doorposts, measured in both gatehouse sprite frames.
-  const gateFrame = { left: 46, top: 65, width: 1134, height: 1184, nearX: 490, nearY: 1190, farX: 1040, farY: 954 };
-  const easternGateArt = {};
-  const easternGateCache = {};
-  let easternDoorArt;
-  const easternGateFrames = {
-    red: { left: 75, top: 36, width: 1178, height: 1125, farX: 286, farY: 1086, nearX: 882, nearY: 1147,
-      door: { x: 391, y: 652, width: 420, height: 445, slope: .102 } },
-    iron: { left: 161, top: 10, width: 1213, height: 1023, farX: 360, farY: 909, nearX: 1034, nearY: 1019,
-      door: { x: 510, y: 522, width: 416, height: 412, slope: .163 } },
+  const campGateArt = frontierMode ? new Image() : null;
+  const campGateFrames = {
+    wood: { closed: [8, 8, 310, 360], open: [8, 424, 310, 360], height: 385, foot: 88 },
+    red: { closed: [419, 8, 320, 360], open: [419, 424, 320, 360], height: 397, foot: 89 },
+    iron: { closed: [830, 8, 314, 360], open: [830, 424, 314, 360], height: 386, foot: 84 },
+    vertical: { closed: [8, 840, 228, 192], breached: [256, 840, 732, 125] },
+    horizontal: { closed: [496, 976, 180, 240], breached: [1024, 840, 211, 361] },
   };
-  const easternWallArt = frontierMode ? new Image() : null;
-  const easternWallFrames = {
-    red: [87, 18, 341, 326, 158],
-    iron: [135, 402, 312, 296, 151],
+  const campWallArt = frontierMode ? new Image() : null;
+  // The horizontal cels use the straight central bays so the tapered end caps do not repeat at joins.
+  const campWallFrames = {
+    wood: { horizontal: [31, 8, 491, 271], vertical: [576, 8, 169, 413], bastion: [784, 8, 301, 367] },
+    red: { horizontal: [52, 448, 456, 278], vertical: [576, 448, 182, 417], bastion: [784, 448, 298, 383] },
+    iron: { horizontal: [39, 888, 482, 274], vertical: [576, 888, 185, 371], bastion: [784, 888, 310, 350] },
   };
-  const stockadeWallHeight = 202;
   if (frontierMode) {
     const keepArt = new Image();
     const depotArt = new Image();
@@ -242,12 +268,8 @@
     willowArt.src = './art/frontier-willow.png';
     grainCartArt.src = './art/frontier-baiyang-grain-cart.png';
     easternCampArt.src = './art/frontier-eastern-camp-atlas.png';
-    easternWallArt.src = './art/frontier-eastern-wall-atlas.png';
-    for (const theme of ['red', 'iron']) {
-      const art = new Image();
-      art.src = `./art/frontier-${theme}-wall-gate.png`;
-      easternGateArt[theme] = art;
-    }
+    campWallArt.src = './art/frontier-camp-walls-atlas.png';
+    campGateArt.src = './art/frontier-camp-gates-atlas.png';
     for (const [kind, file, ...frame] of [
       ['tent', 'command-tent', 69, 122, 1471, 732, 1.92],
       ['camp-banner', 'standard', 67, 12, 930, 1513, 1, .11],
@@ -259,13 +281,6 @@
       frontierSprites[kind] = [art, ...frame];
     }
     frontierSprites['checkpoint-shelter'] = frontierSprites.tent;
-    stockadeArt.wall = new Image();
-    stockadeArt.wall.src = './art/frontier-stockade-closed.png';
-    for (const state of ['closed', 'open']) {
-      const art = new Image();
-      art.src = `./art/frontier-gatehouse-${state}.png`;
-      stockadeArt[state] = art;
-    }
   }
   let viewWidth = 1;
   let viewHeight = 1;
@@ -273,6 +288,8 @@
   let cameraY = 0;
   let cameraWidth = WIDTH;
   let cameraDrag = null;
+  let selectionDrag = null;
+  const selectedSquad = new Set();
   let cavalryFollow = null;
   let playbackRate = 1;
   let showOverview = false;
@@ -689,23 +706,7 @@
     ctx.restore();
   }
 
-  function blendFrontierBanks(outline, soil) {
-    sky.save();
-    sky.beginPath();
-    sky.moveTo(...outline[0]);
-    for (const [x, y] of outline.slice(1)) sky.lineTo(x, y);
-    sky.closePath();
-    sky.lineJoin = 'round';
-    sky.strokeStyle = soil;
-    for (let layer = 0; layer < 14; layer++) {
-      sky.lineWidth = 250 - layer * 17;
-      sky.globalAlpha = .04 + layer * .013;
-      sky.stroke();
-    }
-    sky.restore();
-  }
-
-  function drawFrontierBankDebris(outline, campWalls) {
+  function drawFrontierBankDebris(outline) {
     if (!frontierVergeArt.naturalWidth) return;
     for (const [index, [ax, ay]] of outline.entries()) {
       const [bx, by] = outline[(index + 1) % outline.length];
@@ -724,22 +725,18 @@
         drawFrontierBankPatch(x, y, width, kind);
       }
     }
-    const [{ a: southBank }, { b: northBank }] = campWalls;
-    drawFrontierBankPatch(southBank.x - 9, southBank.y + 53, 163, 'stones');
-    drawFrontierBankPatch(southBank.x + 54, southBank.y + 80, 101, 'sage');
-    drawFrontierBankPatch(northBank.x + 4, northBank.y - 24, 160, 'stones');
-    drawFrontierBankPatch(northBank.x - 64, northBank.y - 36, 106, 'mixed');
   }
 
   function drawFrontierBankPatch(x, y, width, kind) {
+    if (!frontierVergeArt.naturalWidth) return;
     const [left, top, sw, sh] = frontierVergeFrames[kind];
     const height = width * sh / sw;
     ellipse(sky, x + width * .12, y - 2, width * .55, width * .14, '#322e233c');
     sky.drawImage(frontierVergeArt, left, top, sw, sh, x - width / 2, y - height, width, height);
   }
 
-  function drawFrontierLand({ width, height, field, roads, camps, buildings, obstacles, posts, campWalls }) {
-    const { x, outline } = field;
+  function drawFrontierLand({ width, height, field, roads, camps, buildings, obstacles, posts, campWalls, campYards, wildZones }) {
+    const { outline } = field;
     const lowlands = sky.createLinearGradient(0, 0, 0, height);
     lowlands.addColorStop(0, '#25382f');
     lowlands.addColorStop(.47, '#304943');
@@ -747,10 +744,12 @@
     sky.fillStyle = lowlands;
     sky.fillRect(0, 0, width, height);
 
-    if (frontierLowlandArt.naturalWidth) {
+    const moss = frontierLowlandArt.naturalWidth
+      ? sky.createPattern(mirroredTerrainTile(frontierLowlandArt, 1140, 850), 'repeat') : null;
+    if (moss) {
       sky.save();
       sky.globalAlpha = .86;
-      sky.fillStyle = sky.createPattern(mirroredTerrainTile(frontierLowlandArt, 1140, 850), 'repeat');
+      sky.fillStyle = moss;
       sky.fillRect(0, 0, width, height);
       sky.restore();
     } else {
@@ -762,28 +761,35 @@
       }
     }
 
-    for (const obstacle of obstacles) if (obstacle.type !== 'boulder') drawFrontierObstacle(obstacle);
     const earth = sky.createLinearGradient(0, field.top, 0, field.bottom);
     earth.addColorStop(0, '#817450');
     earth.addColorStop(.5, '#94805a');
     earth.addColorStop(1, '#746344');
     const soil = frontierSoilPatterns();
-    blendFrontierBanks(outline, soil?.ground ?? earth);
-    path(sky, earth, ...outline);
     sky.save();
+    path(sky, earth, ...outline);
     sky.clip();
-    if (soil) {
-      sky.fillStyle = soil.ground;
-      sky.fillRect(0, 0, width, height);
-    } else {
-      for (let i = 0; i < 7800; i++) {
-        const px = random(i * 3.17) * width;
-        const py = random(i * 13.81) * height;
-        sky.fillStyle = i % 2 ? '#e5c18b29' : '#2b372c42';
-        sky.fillRect(px, py, 3 + random(i + 976) * 16, 1 + random(i + 88) * 3);
-      }
+    sky.fillStyle = soil?.ground ?? earth;
+    sky.fillRect(field.left, field.top, field.right - field.left, field.bottom - field.top);
+    for (const yard of campYards) path(sky, '#6f583d24', ...yard.map(point => [point.x, point.y]));
+    sky.lineCap = 'round';
+    for (const { a, b, main, perimeter } of roads) {
+      sky.beginPath();
+      sky.moveTo(a.x, a.y);
+      sky.lineTo(b.x, b.y);
+      sky.lineWidth = main ? 880 : perimeter ? 237 : 465;
+      sky.strokeStyle = '#92845a58';
+      sky.stroke();
+      sky.lineWidth = main ? 710 : perimeter ? 207 : 410;
+      sky.strokeStyle = soil?.ground ?? earth;
+      sky.stroke();
     }
     drawFrontierRoads(roads, soil?.packed);
+    const activeWild = new Set(wildZones.map(zone => zone.id));
+    for (const zone of wildZones) drawWildGround(zone, moss, obstacles);
+    for (const obstacle of obstacles) {
+      if (!frontierRock(obstacle) && !activeWild.has(obstacle.wild)) drawFrontierObstacle(obstacle);
+    }
     const baiyangtun = posts[camps[0].supplyPost];
     drawBaiyangRoadside(baiyangtun, buildings.find(({ kind }) => kind === 'baiyang-depot'), Boolean(soil));
     const plazaHalfDepthExtension = 44;
@@ -800,13 +806,45 @@
       path(sky, '#2d241942', [a.x, a.y], [b.x, b.y], [b.x + 16, b.y + 8], [a.x + 16, a.y + 8]);
     }
     sky.restore();
-    drawFrontierBankDebris(outline, campWalls);
+    drawFrontierBankDebris(outline);
 
     for (const { x: cx, y: cy, facing, gate } of camps) {
       const yardX = cx - (gate ? 51 : 94) * facing;
       ellipse(sky, yardX, cy, 328, 302, '#5e50373d');
       ellipse(sky, yardX, cy, 302, 276, '#bba16c38');
     }
+  }
+
+  function drawWildGround(zone, moss, obstacles) {
+    const { extent, outline, soil } = zone;
+    const { left, right, top, bottom } = extent;
+    sky.save();
+    path(sky, soil, ...outline);
+    sky.clip();
+    if (moss) {
+      sky.globalAlpha = .65;
+      sky.fillStyle = moss;
+      sky.fillRect(left, top, right - left, bottom - top);
+      sky.globalAlpha = 1;
+    }
+    path(sky, soil + '80', ...outline);
+    sky.strokeStyle = '#98885d70';
+    sky.lineWidth = 42;
+    sky.stroke();
+    for (let i = 0, j = outline.length - 1; i < outline.length; j = i++) {
+      const [ax, ay] = outline[j];
+      const [bx, by] = outline[i];
+      const length = Math.hypot(bx - ax, by - ay);
+      for (let step = 28; step < length; step += 66) {
+        const t = step / length;
+        const x = ax + (bx - ax) * t - (by - ay) * 28 / length;
+        const y = ay + (by - ay) * t + (bx - ax) * 28 / length;
+        const seed = x * .37 + y;
+        drawFrontierBankPatch(x, y, 26 + random(seed) * 32, random(seed + 19) < .35 ? 'stones' : 'sage');
+      }
+    }
+    for (const obstacle of obstacles) if (obstacle.wild === zone.id) drawFrontierObstacle(obstacle);
+    sky.restore();
   }
 
   function drawPostGround(post, packedSoil) {
@@ -922,6 +960,7 @@
     viewWidth = width;
     viewHeight = height;
     updateProjection();
+    if (frontierMode) tacticianRig?.setDisplayScale(spriteScale * COMMANDER_SCALE * pixelRatio);
     canvas.width = Math.round(width * pixelRatio);
     canvas.height = Math.round(height * pixelRatio);
   }
@@ -938,13 +977,18 @@
   function drawWarning(unit, shape, progress) {
     const action = unit.action;
     const tint = frontierMode ? sides[unit.side].color : unit.side === 'enemy' ? '#ff9877' : '#ffe49e';
+    const spread = shape.spreads?.[action.round];
     const line = shape.type === 'lunge' || shape.type === 'pierce' || shape.type === 'arrow' || shape.type === 'charge';
     ctx.save();
     ctx.scale(sx, sy);
     ctx.translate(unit.x, unit.y);
     ctx.rotate(Math.atan2(action.dy, action.dx));
     ctx.beginPath();
-    if (line) ctx.rect(0, -shape.width, shape.range, shape.width * 2);
+    if (spread) {
+      ctx.moveTo(0, 0);
+      ctx.arc(0, 0, shape.range, -spread, spread);
+      ctx.closePath();
+    } else if (line) ctx.rect(0, -shape.width, shape.range, shape.width * 2);
     else {
       const angle = shape.width >= shape.range ? shape.angle : Math.min(shape.angle, Math.asin(shape.width / shape.range));
       ctx.moveTo(0, 0);
@@ -962,7 +1006,12 @@
     ctx.setLineDash(progress < .68 ? [8, 6] : []);
     ctx.stroke();
     ctx.setLineDash([]);
-    if (line) {
+    if (spread) {
+      const front = shape.range * (.45 + progress * .55);
+      for (const angle of [-spread, -spread / 2, 0, spread / 2, spread]) {
+        strokeSegment(0, 0, Math.cos(angle) * front, Math.sin(angle) * front, tint, 1.7);
+      }
+    } else if (line) {
       const front = shape.range * Math.max(.08, progress);
       strokeSegment(0, 0, front, 0, tint, 3);
       for (let i = 1; i < 4; i++) {
@@ -1234,13 +1283,20 @@
     { from: -.79, to: 1, high: 78, low: 73, depth: .55, width: 22, duration: .23, join: .48 },
     { from: -.78, to: .92, high: 155, low: 29, depth: .93, width: 31, duration: .29, join: .77 },
   ];
+  const GROUND_SPEAR_ARCS = [
+    { from: -.68, to: .92, high: 72, low: 22, depth: .55, width: 8.5, duration: .135, join: .57 },
+    { from: -.89, to: .96, high: 25, low: 14, depth: .48, width: 8, duration: .14, join: .53 },
+    { from: -.95, to: .90, high: 64, low: 56, depth: .53, width: 10, duration: .15, join: .54 },
+    { from: -.55, to: .88, high: 93, low: 5, depth: .35, width: 7.5, duration: .135, join: .66 },
+    { from: -.91, to: .98, high: 74, low: 67, depth: .58, width: 11, duration: .15, join: .52 },
+  ];
 
-  function drawMountedSpearSweep(effect, age) {
-    const { shape, attackStage, dx } = effect;
-    const arc = MOUNTED_SPEAR_ARCS[attackStage - 1];
+  function drawVanguardSpearSweep(effect, age) {
+    const { shape, attackStage, dx, mounted } = effect;
+    const arc = (mounted ? MOUNTED_SPEAR_ARCS : GROUND_SPEAR_ARCS)[attackStage - 1];
     if (!arc || age >= arc.duration) return;
     const life = 1 - age / arc.duration;
-    const fade = life ** 1.6 * (reducedMotion ? .60 : 1);
+    const fade = life ** (mounted ? 1.6 : 1.42) * (reducedMotion ? .60 : 1) * (mounted ? 1 : .83);
     const tail = reducedMotion ? 0 : (1 - life) * .29;
     const count = 24;
     const edge = [];
@@ -1275,17 +1331,27 @@
       ctx.fill();
     }
 
+    function strokeArc(points, first, last, paint, weight) {
+      ctx.beginPath();
+      ctx.moveTo(...points[first]);
+      for (let i = first + 1; i <= last; i++) ctx.lineTo(...points[i]);
+      ctx.strokeStyle = paint;
+      ctx.lineWidth = weight * spriteScale;
+      ctx.stroke();
+    }
+
     ctx.save();
     ctx.translate(effect.x * sx, effect.y * sy);
     ctx.globalAlpha *= fade;
     if (!reducedMotion) {
       const scale = spriteScale * COMMANDER_SCALE;
-      const [spearX, spearY] = vanguardRig().mountedTip(attackStage);
+      const rig = vanguardRig();
+      const [spearX, spearY] = mounted ? rig.mountedTip(attackStage) : rig.groundTip(attackStage);
       const x = spearX * scale * facing;
       const y = spearY * scale;
       const [toX, toY] = ribbon[Math.round(count * arc.join)];
       const bendX = x + (toX - x) * .60 + 12 * facing * spriteScale;
-      const bendY = y + (toY - y) * .15 - (attackStage === 2 ? 13 : 5) * spriteScale;
+      const bendY = y + (toY - y) * .15 - (mounted && attackStage === 2 ? 13 : 5) * spriteScale;
       const strand = ctx.createLinearGradient(x, y, toX, toY);
       strand.addColorStop(0, '#ffffffbb');
       strand.addColorStop(.54, '#eaf4ff7f');
@@ -1293,7 +1359,8 @@
       ctx.beginPath();
       ctx.moveTo(x, y);
       ctx.quadraticCurveTo(bendX, bendY, toX, toY);
-      ctx.quadraticCurveTo(bendX - 17 * facing * spriteScale, bendY + 21 * spriteScale, x, y);
+      const taper = (mounted ? 1 : .27) * spriteScale;
+      ctx.quadraticCurveTo(bendX - 17 * facing * taper, bendY + 21 * taper, x, y);
       ctx.fillStyle = strand;
       ctx.fill();
     }
@@ -1309,17 +1376,22 @@
     cuttingEdge.addColorStop(1, '#ffffff50');
     band(ribbon, glare);
     band(core, cuttingEdge);
-    ctx.lineWidth = 1.15 * spriteScale;
-    ctx.strokeStyle = cuttingEdge;
-    ctx.beginPath();
-    ctx.moveTo(...edge[3]);
-    for (let i = 4; i < count - 1; i++) ctx.lineTo(...edge[i]);
-    ctx.stroke();
+    strokeArc(edge, 3, count - 2, cuttingEdge, mounted ? 1.15 : 1.24);
+    if (!mounted && !reducedMotion) {
+      ctx.lineCap = 'round';
+      strokeArc(ribbon, 7, 17, '#d8ecff88', .62);
+      const glint = Math.round(count * (.47 + .20 * (1 - life)));
+      strokeArc(edge, glint - 1, glint + 1, '#ffffffec', 1.74);
+    }
     ctx.restore();
   }
 
   function drawImpact(effect) {
     const { shape } = effect;
+    if (shape.type === 'siege') {
+      ecologyView.blast(ctx, effect, Math.max(0, (effect.life - finishTime) / effect.duration), sx, sy);
+      return;
+    }
     const source = battle.units[effect.source];
     const vanguard = source.profile.commanderKey === 'vanguard';
     const tactician = source.profile.commanderKey === 'tactician';
@@ -1328,9 +1400,11 @@
     const progress = Math.max(0, Math.min(1, (effect.life - finishTime) / effect.duration));
     if (progress <= 0) return;
     if (vanguard) {
-      if (effect.mounted) drawMountedSpearSweep(effect, effect.duration * (1 - progress));
-      else if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
-      else if (shape.slam && !reducedMotion) {
+      if (effect.mounted || (spearAttack && effect.attackStage > 0)) {
+        drawVanguardSpearSweep(effect, effect.duration * (1 - progress));
+      }
+      if (shape.wave) drawCommanderSweep(effect, effect.duration * (1 - progress));
+      if (shape.slam && !reducedMotion) {
         const facing = Math.abs(effect.dx) > .1 ? Math.sign(effect.dx) : source.facing;
         drawSlam(effect, progress, facing);
       }
@@ -1600,16 +1674,20 @@
   function drawFlyingArrow(arrow) {
     const strong = arrow.kind === 'skill';
     const crossbow = arrow.kind === 'crossbow';
-    const tail = strong ? 84 : crossbow ? 58 : 43;
+    const commander = battle.units[arrow.source].profile.volley;
+    const tail = arrow.shape.pierceScale ? 128 : strong ? 84 : crossbow ? 58 : 43;
+    const height = commander ? bowCommanderSprite.arrowHeight(arrow) * COMMANDER_SCALE : ARROW_HEIGHT;
+    const lift = reducedMotion ? 0 : (arrow.elevation ?? 0) * COMMANDER_SCALE * Math.min(1, arrow.remaining / 290);
     ctx.save();
-    ctx.translate(arrow.x * sx, arrow.y * sy - ARROW_HEIGHT * spriteScale);
+    ctx.translate(arrow.x * sx, arrow.y * sy - (height + lift) * spriteScale);
     ctx.rotate(Math.atan2(arrow.dy * sy, arrow.dx * sx));
     ctx.scale(spriteScale, spriteScale);
     const trail = ctx.createLinearGradient(-tail, 0, 0, 0);
     trail.addColorStop(0, crossbow ? '#a8f2d800' : '#f5d3a000');
-    trail.addColorStop(1, crossbow ? '#a8f2d8c5' : strong ? '#ffcb75d9' : '#ffebbd8c');
-    strokeSegment(-tail, 0, 0, 0, trail, strong ? 3.4 : 2);
-    archer.drawArrow(ctx, 0, 0, crossbow ? 35 : 44, crossbow ? arrow.shape.color : strong ? '#f6d18e' : '#dce2d8');
+    trail.addColorStop(1, crossbow ? '#a8f2d8c5' : strong || arrow.elevation ? '#ffcb75d9' : '#ffebbd8c');
+    strokeSegment(-tail, 0, 0, 0, trail, arrow.shape.pierceScale ? 5 : strong ? 3.4 : 2);
+    archer.drawArrow(ctx, 0, 0, arrow.shape.pierceScale ? 64 : crossbow ? 35 : 44,
+      crossbow || commander ? arrow.shape.color : strong ? '#f6d18e' : '#dce2d8');
     ctx.restore();
   }
 
@@ -1702,6 +1780,18 @@
     return vanguardRig().draw(ctx, standing, reducedMotion, elevation, mounted, horseGait, lean);
   }
 
+  const eliteScale = unit => [1, 1.10, 1.21, 1.34][ecology.outfittingCount(unit)];
+
+  function drawArcher(unit, axis) {
+    const { action } = unit;
+    return archer.draw(ctx, unit.side, {
+      action, elapsed: finishTime, flash: unit.flash > finishTime,
+      aim: action ? Math.atan2(action.dy * sy, action.dx * sx * axis) : 0,
+      gait: battle.time * 16 + unit.index * .8, moving: unit.moving, dashing: unit.dash > 0,
+      recoil: impactPose(unit, axis), reducedMotion,
+    });
+  }
+
   function drawUnit(unit, active, opacity = 1) {
     drawBannerAura(unit);
     const x = unit.x * sx;
@@ -1710,10 +1800,14 @@
     if (unit.profile.role === 'commander' && unit.hp > 0 && opacity === 1) drawCommanderRing(unit, active, mounted);
     const lift = reducedMotion || (mounted && !cavalry) ? 0 : rules.airHeight(unit.reaction);
     const y = unit.y * sy - (mounted ? 0 : lift) * spriteScale;
+    const elite = eliteScale(unit);
+    if (unit.neutral || unit.special) {
+      return elite * ecologyView.drawUnit(ctx, unit, battle.time, x, y, spriteScale * elite, sides[unit.side]?.cloth, reducedMotion);
+    }
     const action = unit.action;
     const axis = cavalry ? unit.facing : action?.facing ?? action?.dx ?? unit.facing;
     if (cavalry) {
-      const scale = spriteScale * COMMANDER_SCALE;
+      const scale = spriteScale * COMMANDER_SCALE * elite;
       ctx.save();
       ctx.translate(x, y);
       ctx.scale(scale, scale);
@@ -1725,10 +1819,11 @@
         globalThis.SkirmishHorse.draw(ctx);
       }
       ctx.restore();
-      return labelHeight * COMMANDER_SCALE;
+      return labelHeight * COMMANDER_SCALE * elite;
     }
     if (unit.profile.role === 'commander') {
-      const commanderSprite = unit.profile.commanderKey === 'tactician' ? tacticianRig : vanguardRig();
+      const bowCommander = Boolean(unit.profile.volley);
+      const commanderSprite = bowCommander ? bowCommanderSprite : unit.profile.commanderKey === 'tactician' ? tacticianRig : vanguardRig();
       const scale = spriteScale * COMMANDER_SCALE;
       ctx.save();
       ctx.translate(x, y);
@@ -1766,17 +1861,24 @@
             pose = { ...pose, flourishRecoil: recoil * recoil };
           }
         }
-        air = unit.profile.commanderKey === 'tactician' ? drawTactician(pose, mounted ? 0 : height, mounted, horseGait, lean)
-          : commanderSprite.draw(ctx, pose, reducedMotion, mounted ? 0 : height, mounted, horseGait, lean);
+        if (bowCommander) {
+          const elevation = mounted || reducedMotion ? 0 : height;
+          air = bowCommanderSprite.draw(ctx, pose, reducedMotion, elevation, mounted, horseGait, battle.time);
+        } else {
+          air = unit.profile.commanderKey === 'tactician' ? drawTactician(pose, mounted ? 0 : height, mounted, horseGait, lean)
+            : commanderSprite.draw(ctx, pose, reducedMotion, mounted ? 0 : height, mounted, horseGait, lean);
+        }
       }
       ctx.restore();
+      const warhorse = battle.frontier?.horses?.[unit.side];
+      if (mounted && warhorse?.rider === unit.index) drawWarhorseReadout(warhorse, x, y + 9 * scale);
       return (mounted ? 219 : 172) + lift + (air - horseOffset) * COMMANDER_SCALE;
     }
     const paint = sides[unit.side];
     ctx.save();
     ctx.translate(x, y);
-    ctx.scale(spriteScale, spriteScale);
-    ellipse(ctx, 0, 3 + lift, 31, 9, '#170e0cb8');
+    ctx.scale(spriteScale * elite, spriteScale * elite);
+    ellipse(ctx, 0, 3 + lift / elite, 31, 9, '#170e0cb8');
     if (lift && unit.reaction?.tumble) ctx.rotate(Math.sign(unit.reaction.dx) * .58 * lift / unit.reaction.lift);
     if (unit.dummy) {
       drawDummy(unit);
@@ -1807,14 +1909,9 @@
     const stride = !reducedMotion && unit.moving ? Math.sin(battle.time * 16 + unit.index * .8) * 8 : 0;
     const bob = Math.abs(stride) * .28;
     if (unit.profile.weapon === 'bow') {
-      const height = archer.draw(ctx, unit.side, {
-        action, elapsed: finishTime, flash: unit.flash > finishTime,
-        aim: action ? Math.atan2(action.dy * sy, action.dx * sx * axis) : 0,
-        gait: battle.time * 16 + unit.index * .8, moving: unit.moving, dashing: unit.dash > 0,
-        recoil: impactPose(unit, axis), reducedMotion,
-      });
+      const height = drawArcher(unit, axis);
       ctx.restore();
-      return height;
+      return height * elite;
     }
     const saluteAge = !active && !reducedMotion && unit.captureSalute
       ? frontier.CAPTURE_SALUTE_TIME - (unit.captureSalute.until - battle.time) : .46;
@@ -1878,7 +1975,7 @@
         wind: (dashing ? 11 : unit.moving ? 6 : 0) + Math.abs(tilt) * 11 + breath * 1.1,
       }, grip);
       ctx.restore();
-      return labelHeight;
+      return labelHeight * elite;
     }
     if (!spear && shieldman?.ready) {
       const dashing = unit.dash > 0;
@@ -1905,7 +2002,7 @@
         frontAnkle: { x: 15 + (dashing ? 12 : frontFoot), y: -9 - Math.max(0, -lift) },
       }, sword, shield);
       ctx.restore();
-      return labelHeight;
+      return labelHeight * elite;
     }
     path(ctx, paint.dark, [-13, -48], [-29 - Math.abs(stride), -28], [-24, -12], [-4, -23], [5, -49]);
     ctx.lineCap = 'round';
@@ -1933,7 +2030,7 @@
       ctx.restore();
       drawBasicSpear(unit, spearGrip, pose, torsoY, tilt);
       ctx.restore();
-      return;
+      return 99 * elite;
     }
     strokeSegment(8, -47, 19 + pose.reach, -43, '#c6a078', 7);
     if (spear) {
@@ -1948,6 +2045,7 @@
     }
     ctx.restore();
     ctx.restore();
+    return 99 * elite;
   }
 
   function stackLabel(labels, x, y, width, above, below) {
@@ -1980,15 +2078,15 @@
   }
 
   function drawLabel(unit, active, labels, modelHeight = 99) {
-    const team = sides[unit.side];
+    const team = sides[unit.side] ?? { color: ecology.BEASTS[unit.beastKey].color };
     const action = unit.action;
-    const casting = action?.kind === 'skill' && !action.hit;
+    const casting = (action?.kind === 'skill' || action?.kind === 'volley') && !action.hit;
     const medicine = unit.medicine;
     const bandaging = medicine?.bandageLeft > 0;
     const resting = medicine?.campTime > 0;
     const treatment = bandaging || resting;
     const text = unit.brace >= 1 ? '已架枪' : unit.brace > 0 ? '架枪中' : bandaging ? '正在包扎' : resting ? '营帐养伤'
-      : casting ? unit.profile.skill.name : unit.stagger > 0 && !unit.dummy ? '踉跄' : unit.profile.name;
+      : casting ? unit.profile[action.kind].name : unit.stagger > 0 && !unit.dummy ? '踉跄' : unit.profile.name;
     const fontSize = Math.max(11, Math.round(15 * spriteScale));
     // Slide the nameplate behind the raised spear while it crosses overhead.
     const overhead = action?.aerial && !action.hit ? Math.sin(Math.PI * action.left / action.windup) ** 4 : 0;
@@ -1999,25 +2097,39 @@
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `600 ${fontSize}px "Microsoft YaHei", system-ui, sans-serif`;
-    const width = ctx.measureText(text).width + 13;
+    const stars = ecology.outfittingCount(unit);
+    const width = ctx.measureText(text).width + 13 + stars * 11;
     const y = stackLabel(labels, x, unit.y * sy - modelHeight * spriteScale,
       Math.max(width, bar) + 4, fontSize / 2 + 3, fontSize / 2 + (treatment ? 15 : 10));
     ctx.fillRect(x - width / 2, y - fontSize / 2 - 3, width, fontSize + 6);
     ctx.fillStyle = treatment ? MEDICINE_COLOR : casting ? unit.profile.skill.color : active ? '#ffe6a1' : team.color;
-    ctx.fillText(text, x, y);
+    ctx.fillText(text, x - stars * 5.5, y);
+    drawEliteStars(x + width / 2 - stars * 11 - 3, y, stars);
     ctx.fillStyle = '#1d1510';
     ctx.fillRect(x - bar / 2, y + fontSize / 2 + 5, bar, 5);
     ctx.fillStyle = team.color;
     ctx.fillRect(x - bar / 2, y + fontSize / 2 + 5, bar * unit.hp / unit.maxHp, 4);
     if (treatment) {
+      const delay = unit.retreating ? rules.AI_CAMP_TREATMENT_DELAY : rules.CAMP_TREATMENT_DELAY;
       const progress = bandaging ? 1 - medicine.bandageLeft / rules.BANDAGE_TIME
-        : Math.min(1, medicine.campTime / rules.CAMP_TREATMENT_DELAY);
+        : Math.min(1, medicine.campTime / delay);
       ctx.fillStyle = '#1d1510';
       ctx.fillRect(x - bar / 2, y + fontSize / 2 + 11, bar, 3);
       ctx.fillStyle = MEDICINE_COLOR;
       ctx.fillRect(x - bar / 2, y + fontSize / 2 + 11, bar * progress, 3);
     }
     ctx.restore();
+  }
+
+  function drawEliteStars(x, y, count) {
+    for (let star = 0; star < count; star++) {
+      const points = Array.from({ length: 10 }, (_, i) => {
+        const angle = i * Math.PI / 5 - Math.PI / 2;
+        const radius = i % 2 ? 2.4 : 5.2;
+        return [x + star * 11 + Math.cos(angle) * radius, y + Math.sin(angle) * radius];
+      });
+      path(ctx, count === 3 ? '#ffdc82' : '#e6bd6d', ...points);
+    }
   }
 
   function drawAidIcon(x, y, size, available) {
@@ -2038,7 +2150,7 @@
       drawAidIcon(x, y - 8, 12, available);
       drawMapLabel(label, x, y + 15, available ? MEDICINE_COLOR : '#e1d0af');
     };
-    marker(battle.arena.aidStation, '养伤营帐', true);
+    marker(frontier.commanderAidStation({ side: localSide() }), '养伤营帐', true);
     for (const point of battle.frontier.points) {
       if (point.inactive) continue;
       if (point.owner !== unit.side) continue;
@@ -2079,63 +2191,31 @@
     return height;
   }
 
-  function drawStockadeGate(x, y, gate, scaleX, scaleY, open = false) {
-    const { closed, open: opened } = stockadeArt;
-    if (!closed.naturalWidth) return 0;
-    const art = open && opened.naturalWidth ? opened : closed;
-    const { left, top, width, height, nearX, nearY, farX, farY } = gateFrame;
-    const bodyScale = gate.width / width;
-    const near = gate.halfSpan;
-    const faceScale = -2 * near * gate.wallSlope / (farX - nearX);
-    const faceRise = (-2 * near - (farY - nearY) * bodyScale) / (farX - nearX);
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(scaleX, scaleY);
-    // The front pillars stand on the outer edge of the plinth, forward of the wall's centre line.
-    const frontOffsetY = gate.depth * .10;
-    ctx.translate(near * gate.wallSlope + gate.depth * .32, near + frontOffsetY);
-    // The end wall shows the depth of the building. Only the door facade spans the two jambs.
-    ctx.save();
-    ctx.transform(bodyScale, .13 * bodyScale, 0, bodyScale, 0, 0);
-    ctx.drawImage(art, left, top, nearX - left, height, left - nearX, top - nearY, nearX - left, height);
-    ctx.restore();
-    ctx.transform(faceScale, faceRise, 0, bodyScale, 0, 0);
-    ctx.drawImage(art, nearX, top, left + width - nearX, height, 0, top - nearY, left + width - nearX, height);
-    ctx.restore();
-    // The far ridge finial and the upturned far eave are the highest points.
-    const ridgeY = near + (71 - nearY) * bodyScale + (806 - nearX) * faceRise;
-    const eaveY = near + (151 - nearY) * bodyScale + (1053 - nearX) * faceRise;
-    return -(Math.min(ridgeY, eaveY) + frontOffsetY) * scaleY;
+  function campModuleBounds(building) {
+    if (building.kind === 'camp-bastion-tower') {
+      const { x, y, gatePier } = building;
+      const width = gatePier ? 107 : 126;
+      const height = gatePier ? 139 : 172;
+      return { x: x - width / 2, y: y + 24 - height, width, height };
+    }
+    const { a, b, horizontal, footY } = building;
+    const x = horizontal ? Math.min(a.x, b.x) - 2 : a.x - 39;
+    const width = horizontal ? Math.abs(b.x - a.x) + 4 : 78;
+    const height = horizontal ? 113 : Math.abs(b.y - a.y) + 89;
+    return { x, y: footY - height, width, height };
   }
 
-  function drawStockadeWall({ a, b, theme }, scaleX, scaleY, offsetX, offsetY) {
-    const x = a.x * scaleX + offsetX;
-    const y = a.y * scaleY + offsetY;
-    const dx = (b.x - a.x) * scaleX;
-    const dy = (b.y - a.y) * scaleY;
-    const frame = easternWallFrames[theme];
-    const height = scaleY * (frame?.[4] ?? stockadeWallHeight);
-    ctx.save();
-    ctx.translate(x, y);
-    if (!theme && stockadeArt.wall.naturalWidth) {
-      const left = 319;
-      const top = 512;
-      const width = 164;
-      const sourceHeight = 416;
-      const stoneFoot = 919;
-      const stoneSlope = -.52;
-      const stretch = height / 330;
-      // Remove the source's stone-foot slope before aligning it to the wall endpoints.
-      ctx.transform(dx / width, dy / width - stoneSlope * stretch, 0, stretch, 0, (top - stoneFoot) * stretch);
-      ctx.drawImage(stockadeArt.wall, left, top, width, sourceHeight, 0, 0, width, sourceHeight);
-    } else if (frame && easternWallArt.naturalWidth) {
-      const [left, top, width, sourceHeight] = frame;
-      ctx.transform(dx / width, dy / width, 0, 1, 0, 0);
-      ctx.drawImage(easternWallArt, left, top, width, sourceHeight, 0, -height, width, height);
+  function drawCampModule(theme, frame, x, y, width, height, scaleX, scaleY, offsetX, offsetY) {
+    const screenX = x * scaleX + offsetX;
+    const screenY = y * scaleY + offsetY;
+    if (campWallArt.naturalWidth) {
+      ctx.drawImage(campWallArt, ...frame, screenX, screenY, width * scaleX, height * scaleY);
     } else {
-      path(ctx, theme === 'iron' ? '#68615a' : '#765435', [0, -height], [dx, dy - height], [dx, dy], [0, 0]);
+      ctx.fillStyle = theme === 'iron' ? '#57544e' : theme === 'red' ? '#795142' : '#64523c';
+      ctx.fillRect(screenX, screenY + 19 * scaleY, width * scaleX, (height - 19) * scaleY);
+      ctx.fillStyle = '#91816a';
+      ctx.fillRect(screenX, screenY + 9 * scaleY, width * scaleX, 16 * scaleY);
     }
-    ctx.restore();
   }
 
   function stockadeOffset(gate) {
@@ -2150,18 +2230,30 @@
 
   function drawFrontierBuilding(building, scaleX = sx, scaleY = sy, offsetX = 0, offsetY = 0) {
     const { kind, x, y, width, depth, footprintWidth = width, tree } = building;
-    if (kind === 'camp-wall-panel' || kind === 'camp-wall-cap') {
-      const gate = battle.units[battle.frontier.armies[building.side]?.gate];
-      const offset = stockadeOffset(gate);
-      offsetX += offset.x * scaleX;
-      offsetY += offset.y * scaleY;
-    }
-    if (kind === 'camp-wall-panel') {
-      drawStockadeWall(building, scaleX, scaleY, offsetX, offsetY);
+    const wall = battle.frontier.walls[building.wallId];
+    if (kind === 'camp-wall-panel' || kind === 'camp-bastion-tower') {
+      if (wall?.hp <= 0) {
+        ellipse(ctx, x * scaleX + offsetX, y * scaleY + offsetY, 32 * scaleX, 17 * scaleY, '#59493b83');
+        return;
+      }
+      const offset = stockadeOffset(wall);
+      offsetX += .42 * offset.x * scaleX;
+      offsetY += .42 * offset.y * scaleY;
+      if (wall?.flash > 0) ellipse(ctx, x * scaleX + offsetX, y * scaleY + offsetY, 47 * scaleX, 25 * scaleY, '#e2bd7855');
+      const { theme, horizontal } = building;
+      const module = kind === 'camp-bastion-tower' ? 'bastion' : horizontal ? 'horizontal' : 'vertical';
+      const bounds = campModuleBounds(building);
+      drawCampModule(theme, campWallFrames[theme][module], bounds.x, bounds.y, bounds.width, bounds.height,
+        scaleX, scaleY, offsetX, offsetY);
       return;
     }
     const screenX = x * scaleX + offsetX;
     const screenY = y * scaleY + offsetY;
+    if (kind === 'economy-building') {
+      ecologyView.building(ctx, building, screenX, screenY, Math.min(scaleX, scaleY), sides[building.side].cloth);
+      if (scaleX === sx && scaleY === sy) drawMapLabel(building.name, screenX, screenY + 14, sides[building.side].color);
+      return;
+    }
     if (kind === 'garrison-standard') {
       const gate = battle.units[battle.frontier.armies[building.side]?.gate];
       if (!gate || gate.hp <= 0) return;
@@ -2171,13 +2263,6 @@
       drawLargeFlagpole();
       drawLargeFlagCloth(building.side, LARGE_FLAG_RAISED);
       ctx.restore();
-      return;
-    }
-    if (kind === 'camp-wall-cap') {
-      if (stockadeArt.wall.naturalWidth) {
-        ctx.drawImage(stockadeArt.wall, 141, 638, 75, 348,
-          screenX - 16 * scaleX, screenY - stockadeWallHeight * scaleY, 32 * scaleX, stockadeWallHeight * scaleY);
-      }
       return;
     }
     const bottom = screenY + depth * scaleY / 2;
@@ -2399,7 +2484,7 @@
     ctx.textBaseline = 'alphabetic';
     for (const capture of captures.values()) {
       const remaining = capture.life - finishTime;
-      if ((!spectatorMode && capture.side !== 'ally') || remaining <= 0) continue;
+      if ((!spectatorMode && capture.side !== localSide()) || remaining <= 0) continue;
       const point = battle.frontier.points[capture.post];
       if (point.owner !== capture.side) continue;
       const { marker } = point;
@@ -2426,15 +2511,16 @@
     ctx.save();
     ctx.translate((unit.x + offset.x) * sx, (unit.y + offset.y) * sy);
     ctx.scale(spriteScale, spriteScale);
-    if (unit.hp <= 0) {
-      path(ctx, '#68594c', [-69, 5], [-45, -16], [-29, -7], [-4, -21], [24, -12], [37, -22], [65, 4]);
-      ctx.restore();
-      return;
-    }
-    const height = drawFrontierGateSprite(unit, 0, 0, sx / spriteScale, sy / spriteScale);
-    if (height) {
-      if (unit.flash > 0) ellipse(ctx, 0, 5, 55, 10, '#f2bd7155');
-      drawFrontierGateReadout(unit, color, -height - 10);
+    const pass = unit.borderPass;
+    const owned = pass && unit.side !== 'garrison' && unit.hp > 0;
+    if (owned) drawCampModule('iron', campWallFrames.iron.bastion,
+      pass.vertical ? -181 : 42, pass.vertical ? -122 : -246, 89, 122, sx / spriteScale, sy / spriteScale, 0, 0);
+    const height = drawCampGate(unit, 0, 0, sx / spriteScale, sy / spriteScale);
+    if (height || unit.hp <= 0) {
+      if (unit.hp > 0) {
+        if (unit.flash > 0) ellipse(ctx, 0, 5, 55, 10, '#f2bd7155');
+        drawFrontierGateReadout(unit, color, -height - 10);
+      }
       ctx.restore();
       return;
     }
@@ -2456,87 +2542,70 @@
     ctx.restore();
   }
 
-  function drawFrontierGateSprite(unit, x, y, scaleX, scaleY) {
-    const open = frontier.gateOpen(battle, unit);
-    if (unit.building) {
-      return drawStockadeGate(x, y, unit.building, scaleX, scaleY, open);
+  function drawCampGate(unit, x, y, scaleX, scaleY) {
+    const camp = unit.building ?? unit.headquarters;
+    const pass = unit.borderPass;
+    if (!pass && unit.hp <= 0) {
+      path(ctx, '#68594c', ...[[-69, 5], [-45, -16], [-29, -7], [-4, -21], [24, -12], [37, -22], [65, 4]]
+        .map(([dx, dy]) => [x + dx * scaleX, y + dy * scaleY]));
+      return 0;
     }
-    const { theme, width, depth } = unit.headquarters;
-    if (!easternGateArt[theme].naturalWidth || (!open && !stockadeArt.closed.naturalWidth)) return 0;
-    const cacheKey = open ? theme : `${theme}-closed`;
-    easternGateCache[cacheKey] ??= projectEasternGate(unit.headquarters, open);
-    const gate = easternGateCache[cacheKey];
-    ellipse(ctx, x + 13 * scaleX, y + 6 * scaleY, width * scaleX * .47, depth * scaleY * .59, '#29231a57');
-    ctx.drawImage(gate.image, x + gate.left * scaleX, y + gate.top * scaleY, gate.width * scaleX, gate.height * scaleY);
-    return -gate.top * scaleY;
+    if (!campGateArt.naturalWidth) return 0;
+    const breached = unit.hp <= 0;
+    const theme = camp?.theme ?? (pass.vertical ? 'vertical' : 'horizontal');
+    const open = !breached && frontier.gateOpen(battle, unit);
+    const pose = pass ? breached ? 'breached' : 'closed' : open ? 'open' : 'closed';
+    const frame = campGateFrames[theme];
+    const width = (camp?.width ?? (pass.vertical ? (breached ? 320 : 272) : (breached ? 138 : 200))) * scaleX;
+    const height = (frame.height ?? (pass.vertical ? breached ? 99 : 238 : breached ? 288 : 320)) * scaleY;
+    const bottom = y + gateFoot(unit) * scaleY;
+    ctx.save();
+    ctx.translate(x, bottom);
+    if (camp && unit.facing < 0) ctx.scale(-1, 1);
+    if (!breached) ellipse(ctx, 0, -12 * scaleY, width * .34, 22 * scaleY, '#29231a57');
+    if (pass?.vertical && open) {
+      // Leave the passage visible while keeping the tower and its piers above it.
+      ctx.beginPath();
+      ctx.rect(-width / 2 - 1, -height - 1, width + 2, height + 2);
+      ctx.rect(-width * .15, -height * .34, width * .30, height * .33);
+      ctx.clip('evenodd');
+    }
+    // Align the tower ridge to the rampart and face the side doorway toward the battlefield.
+    ctx.drawImage(campGateArt, ...frame[pose], -width / 2, -height, width, height);
+    if (pass && !pass.vertical && open) {
+      // Shade the recessed doorway while retaining the painted sill and foreground stonework.
+      const shadow = ctx.createLinearGradient(0, -height * .48, 0, -height * .11);
+      shadow.addColorStop(0, '#191918');
+      shadow.addColorStop(.72, '#302a21');
+      shadow.addColorStop(1, '#665749');
+      path(ctx, shadow, [.182 * width, -.404 * height], [.360 * width, -.532 * height],
+        [.365 * width, -.243 * height], [.186 * width, -.108 * height]);
+    }
+    ctx.restore();
+    return height + y - bottom;
   }
 
-  function makeEasternDoorArt() {
-    const image = document.createElement('canvas');
-    image.width = 360;
-    image.height = 342;
-    const brush = image.getContext('2d');
-    // Unskew the paired timber leaves so their iron bands can follow either gate's facade.
-    for (let x = 0; x < image.width; x++) {
-      brush.drawImage(stockadeArt.closed, 607 + x, 769 - x * .34, 1, image.height,
-        x, 0, 1, image.height);
+  function drawDoorwayTraffic(gate, units, active, hiddenLabels) {
+    const camp = gate.building ?? gate.headquarters;
+    if (!camp || !campGateArt.naturalWidth || !frontier.gateOpen(battle, gate)) return;
+    const inside = units.filter(unit => unit.hp > 0 && !unit.structure && unit.side === gate.side &&
+      (unit.x - gate.x) * gate.facing >= -20 && (unit.x - gate.x) * gate.facing < camp.width / 2 &&
+      Math.abs(unit.y - gate.y) < camp.halfSpan - 19);
+    if (!inside.length) return;
+    const frame = campGateFrames[camp.theme];
+    const offset = stockadeOffset(gate);
+    const x = gate.x + offset.x;
+    const top = gate.y + offset.y + gateFoot(gate) - frame.height;
+    ctx.save();
+    // Draw crossing feet and bodies through the opening after the stone piers have occluded them.
+    path(ctx, 'transparent', ...[[.61, .64], [.83, .54], [.89, .57], [.89, .77], [.64, .92]]
+      .map(([u, v]) => [(x + (u - .5) * camp.width * gate.facing) * sx, (top + v * frame.height) * sy]));
+    ctx.clip();
+    for (const unit of inside) {
+      hiddenLabels.add(unit.index);
+      drawUnit(unit, unit === active);
     }
-    return image;
-  }
-
-  function closeEasternGate(theme) {
-    const art = easternGateArt[theme];
-    const door = easternGateFrames[theme].door;
-    const image = document.createElement('canvas');
-    image.width = art.naturalWidth;
-    image.height = art.naturalHeight;
-    const brush = image.getContext('2d');
-    easternDoorArt ??= makeEasternDoorArt();
-    // Put the doors behind the existing pillars so the frame and jambs occlude their edges.
-    brush.save();
-    brush.transform(1, door.slope, 0, 1, door.x, door.y);
-    if (theme === 'iron') brush.filter = 'brightness(.79) saturate(.70)';
-    brush.drawImage(easternDoorArt, 0, 0, door.width, door.height);
-    brush.restore();
-    brush.drawImage(art, 0, 0);
-    return image;
-  }
-
-  function projectEasternGate({ theme, width, halfSpan, wallSlope }, open) {
-    const frame = easternGateFrames[theme];
-    const art = open ? easternGateArt[theme] : closeEasternGate(theme);
-    const { left, top, farX, farY, nearX, nearY } = frame;
-    const across = nearX - farX;
-    const scaleX = 2 * halfSpan * wallSlope / across;
-    const scaleY = width / frame.width;
-    const threshold = (farY + nearY) / 2;
-    const density = 2;
-    // Match both pillar feet to the wall jambs. Reduce the perspective
-    // correction at roof height so the upper eaves keep their shape.
-    const projection = sourceX => {
-      const t = Math.max(0, Math.min(1, (sourceX - farX) / across));
-      const base = farY + (nearY - farY) * t;
-      const foot = halfSpan * (2 * t - 1);
-      const roof = (top - threshold) * scaleY + .46 * (foot - (base - threshold) * scaleY);
-      const height = frame.height * (foot - roof) / (base - top);
-      return { roof, height };
-    };
-    const endpoints = [projection(farX), projection(nearX)];
-    const minY = Math.floor(Math.min(...endpoints.map(({ roof }) => roof)));
-    const maxY = Math.ceil(Math.max(...endpoints.map(({ roof, height }) => roof + height)));
-    const image = document.createElement('canvas');
-    image.width = Math.ceil(frame.width * scaleX * density);
-    image.height = (maxY - minY) * density;
-    const brush = image.getContext('2d');
-    const stride = frame.width / image.width;
-    for (let column = 0; column < image.width; column++) {
-      const sourceX = left + column * stride;
-      const { roof, height } = projection(sourceX + stride / 2);
-      brush.drawImage(art, sourceX, top, stride, frame.height,
-        column, (roof - minY) * density, 1, height * density);
-    }
-    return { image, left: (left - farX) * scaleX - wallSlope * halfSpan, top: minY,
-      width: frame.width * scaleX, height: maxY - minY };
+    ctx.restore();
   }
 
   function drawFrontierGateReadout(unit, color, y) {
@@ -2547,12 +2616,29 @@
     ctx.fillStyle = '#f6e0b6';
     ctx.font = '600 15px "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${unit.profile.name} · 主寨`, 0, y - 9);
+    const faction = unit.borderPass && unit.side !== 'garrison' ? battle.arena.camps.find(camp => camp.side === unit.side).name : '';
+    ctx.fillText(unit.borderPass ? faction ? `${unit.profile.name} · ${faction}箭塔` : unit.profile.name
+      : `${unit.profile.name} · 主寨`, 0, y - 9);
+  }
+
+  const frontierRock = object => object.type === 'boulder' || object.type === 'pass-rock';
+
+  function gateFoot(unit) {
+    const camp = unit.building ?? unit.headquarters;
+    if (camp) {
+      if (unit.hp <= 0) return 0;
+      const frame = campGateFrames[camp.theme];
+      // The painted open sill sits at 81–82% of its cel height.
+      // Align that sill to the east-west centerline used by troops; keep the closed cel unchanged.
+      return frontier.gateOpen(battle, unit) ? frame.height * (camp.theme === 'iron' ? .18 : .19) : frame.foot;
+    }
+    if (unit.borderPass.vertical) return 43;
+    return unit.hp > 0 ? 118 : 135;
   }
 
   function byFrontierFoot(a, b) {
-    const foot = object => object.y + (object.type === 'boulder' ? object.radius * .82
-      : (object.depth ?? object.building?.depth ?? object.headquarters?.depth ?? 0) / 2);
+    const foot = object => object.footY ?? object.y + (frontierRock(object) ? object.radius * .82
+      : object.structure ? gateFoot(object) : (object.depth ?? 0) / 2);
     return foot(a) - foot(b);
   }
 
@@ -2575,6 +2661,22 @@
     ctx.restore();
   }
 
+  function frontierHorses() {
+    const { horses, horse } = battle.frontier;
+    return horses ? Object.values(horses) : [horse];
+  }
+
+  function drawWarhorseReadout(horse, x, y, canMount = false) {
+    const color = sides[horse.side].color;
+    const width = Math.max(42, 66 * spriteScale);
+    const label = (canMount ? 'E 上马 · ' : '战马 ') + horse.hp + '/' + horse.maxHp;
+    drawMapLabel(label, x, y - 9, color);
+    ctx.fillStyle = '#211916';
+    ctx.fillRect(x - width / 2, y, width, 5);
+    ctx.fillStyle = color;
+    ctx.fillRect(x - width / 2, y, width * horse.hp / horse.maxHp, 4);
+  }
+
   function drawParkedHorse(horse) {
     const x = horse.x * sx;
     const y = horse.y * sy;
@@ -2582,10 +2684,17 @@
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(horse.facing * scale, scale);
+    if (horse.hp === 0) {
+      const fall = Math.min(1, (battle.time + finishTime - horse.fallenAt) / .8);
+      ctx.globalAlpha = 1 - fall;
+      ctx.rotate(reducedMotion ? 0 : -.9 * Math.min(1, fall * 3));
+    }
     globalThis.SkirmishHorse.draw(ctx);
     ctx.restore();
-    const label = rules.canMount(battle) ? 'E 上马' : '坐骑';
-    drawMapLabel(label, x, y - 140 * scale, '#f8dfa2');
+    if (horse.hp === 0) return;
+    const nearby = (!horse.side || horse.side === localSide()) && rules.canMount(battle);
+    if (horse.type === 'warhorse') drawWarhorseReadout(horse, x, y - 129 * scale, nearby);
+    else drawMapLabel(nearby ? 'E 上马' : '坐骑', x, y - 140 * scale, '#f8dfa2');
   }
 
   function frontierMapLayout(full) {
@@ -2615,7 +2724,7 @@
       ctx.font = '600 16px "Microsoft YaHei", sans-serif';
       ctx.fillStyle = '#f6e4c1';
       ctx.textAlign = 'center';
-      ctx.fillText(spectatorMode ? '雁回关全图 · 点击跳转并继续观战' : '雁回关全图 · 战斗暂停', viewWidth / 2, 25);
+      ctx.fillText(spectatorMode ? '雁回关全图 · 点击跳转并继续观战' : lan ? '雁回关全图 · 战斗继续' : '雁回关全图 · 战斗暂停', viewWidth / 2, 25);
     }
     ctx.translate(x, y);
     ctx.fillStyle = '#201a21eb';
@@ -2629,28 +2738,64 @@
       for (const { x, y, name } of obstacles) {
         if (name) drawMapLabel(name, px(x), py(y) + 5, '#e5d1a8');
       }
-      const gates = camps.map(camp => battle.units[battle.frontier.armies[camp.side].gate]).filter(gate => gate.hp > 0);
-      const boulders = obstacles.filter(obstacle => obstacle.type === 'boulder');
-      for (const item of [...buildings, ...gates, ...boulders].sort(byFrontierFoot)) {
-        if (item.type === 'boulder') drawFrontierBoulder(item, scale, scale, px(0), py(0));
+      const gates = battle.frontier.collisionGates;
+      const boulders = obstacles.filter(frontierRock);
+      for (const item of [...buildings, ...economyBuildings, ...gates, ...boulders].sort(byFrontierFoot)) {
+        if (frontierRock(item)) drawFrontierBoulder(item, scale, scale, px(0), py(0));
         else if (item.kind) drawFrontierBuilding(item, scale, scale, px(0), py(0));
-        else drawFrontierGateSprite(item, px(item.x), py(item.y), scale, scale);
+        else drawCampGate(item, px(item.x), py(item.y), scale, scale);
       }
     } else {
-      path(ctx, '#807052', ...field.outline.map(([worldX, worldY]) => [px(worldX), py(worldY)]));
+      path(ctx, '#b39160', ...field.outline.map(([worldX, worldY]) => [px(worldX), py(worldY)]));
+      for (const zone of battle.frontier.wildZones) {
+        path(ctx, zone.soil, ...zone.outline.map(([worldX, worldY]) => [px(worldX), py(worldY)]));
+      }
+      for (const obstacle of obstacles) {
+        if (obstacle.type !== 'boulder') ellipse(ctx, px(obstacle.x), py(obstacle.y),
+          obstacle.radius * scale, obstacle.radius * scale * .78, frontierRock(obstacle) || obstacle.type === 'ridge' ? '#736955' : '#32494b');
+      }
       for (const { a, b } of roads) strokeSegment(px(a.x), py(a.y), px(b.x), py(b.y), '#c5a674', 1.5);
+      for (const { a, b, side, id } of battle.arena.campWalls) {
+        if (battle.frontier.walls[id]?.hp > 0) strokeSegment(px(a.x), py(a.y), px(b.x), py(b.y), sides[side].color, .85);
+      }
     }
     ctx.fillStyle = '#d4bb8c18';
     ctx.fillRect(px(cameraX), py(cameraY), WIDTH * scale, cameraHeight * scale);
     ctx.strokeStyle = '#ded1a28a';
     ctx.strokeRect(px(cameraX), py(cameraY), WIDTH * scale, cameraHeight * scale);
+    if (full) for (const zone of battle.frontier.wildZones) {
+      drawMapLabel(zone.name, px((zone.extent.left + zone.extent.right) / 2), py(zone.extent.top) + 4, '#eddeb7');
+    }
+    for (const den of battle.frontier.wildDens) {
+      const beast = battle.units[den.beast];
+      const { color, name } = ecology.BEASTS[den.key];
+      const x = px(den.center.x);
+      const y = py(den.center.y);
+      const r = full ? 5 : 2.2;
+      ctx.save();
+      ctx.globalAlpha = beast.hp > 0 ? 1 : .42;
+      path(ctx, color, [x, y - r], [x + r, y], [x, y + r], [x - r, y]);
+      ctx.restore();
+      if (full) {
+        const respawn = Math.max(0, Math.ceil(den.respawnAt - battle.time));
+        drawMapLabel(beast.hp > 0 ? name : `${name} ${respawn}秒`, x, y + 17, color);
+      }
+    }
+    for (const building of economyBuildings) {
+      const x = px(building.x);
+      const y = py(building.y);
+      const r = full ? 3 : 1.2;
+      const color = sides[building.side].color;
+      path(ctx, color, [x-r, y+r], [x-r, y], [x, y-r], [x+r, y], [x+r, y+r]);
+      if (full) drawMapLabel(building.name, x, y + 12, color);
+    }
     for (const point of battle.frontier.points) {
       if (point.inactive) continue;
       const size = (point.type === 'plaza' ? 7 : 5) + (full ? 3 : 0);
       const flagX = px(point.x);
       const flagY = py(point.y);
       const capture = captures.get(point.name);
-      if (capture?.side === point.owner && (spectatorMode || point.owner === 'ally')) {
+      if (capture?.side === point.owner && (spectatorMode || point.owner === localSide())) {
         const age = (capture.duration - capture.life + finishTime) / .60;
         if (age < 1) {
           const radius = size * (reducedMotion ? .9 : .75 + age * .8);
@@ -2676,27 +2821,49 @@
       ellipse(ctx, px(camp.x), py(camp.y), full ? 7 : 4, full ? 7 : 4, color);
       if (full) drawMapLabel(`${camp.name} ${Math.ceil(gate.hp / gate.maxHp * 100)}%`, px(camp.x), py(camp.y) - 14, color);
     }
+    for (const pass of battle.frontier.borderPasses) {
+      const x = px(pass.x);
+      const y = py(pass.y);
+      if (pass.gate.hp <= 0) continue;
+      const color = pass.owner ? sides[pass.owner].color : '#f2d395';
+      const radius = full ? 5 : 3;
+      ctx.fillStyle = color;
+      ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      if (full) drawMapLabel(pass.owner ? `${pass.name} · 箭塔` : pass.name, x, y + 19, color);
+    }
     if (full && active?.medicine && active.hp > 0) {
-      const station = battle.arena.aidStation;
+      const station = frontier.commanderAidStation(active);
       drawAidIcon(px(station.x), py(station.y), 8, true);
     }
     for (const unit of battle.units) {
-      if (unit.hp <= 0 || unit.structure || unit === active) continue;
+      if (unit.hp <= 0 || unit.structure || unit.neutral || unit === active) continue;
       ctx.fillStyle = sides[unit.side].color;
       const size = full ? 4 : 2.5;
-      if (unit.cavalryRun) {
+      if (ecology.isEngine(unit)) {
+        const x = px(unit.x);
+        const y = py(unit.y);
+        const r = size * 1.5;
+        ctx.fillRect(x - r, y - size / 2, 2 * r, size);
+        path(ctx, sides[unit.side].color, [x-r,y], [x,y-r], [x+r,y]);
+        if (full) drawMapLabel(unit.profile.name, x, y + 13, sides[unit.side].color);
+      } else if (unit.cavalryRun) {
         const x = px(unit.x);
         const y = py(unit.y);
         const radius = size * (unit.index === cavalryFollow ? 2 : 1.4);
         path(ctx, sides[unit.side].color, [x, y - radius], [x + radius, y], [x, y + radius], [x - radius, y]);
       } else ctx.fillRect(px(unit.x) - size / 2, py(unit.y) - size / 2, size, size);
     }
-    const { horse } = battle.frontier;
-    if (!spectatorMode && horse.rider === null) {
-      const x = px(horse.x);
-      const y = py(horse.y);
-      ellipse(ctx, x, y, full ? 4 : 2.2, full ? 4 : 2.2, '#dbaf70');
-      if (full) drawMapLabel('坐骑', x, y + 19, '#f8dfa2');
+    if (!spectatorMode) for (const horse of frontierHorses()) {
+      if (horse.hp === 0 || (horse.rider !== null && !horse.side)) continue;
+      const position = battle.units[horse.rider] ?? horse;
+      const x = px(position.x);
+      const y = py(position.y) + (horse.rider === null ? 0 : 4);
+      const color = horse.side ? sides[horse.side].color : '#dbaf70';
+      ellipse(ctx, x, y, full ? 4 : 2.2, full ? 4 : 2.2, color);
+      if (full && horse.rider === null) {
+        const label = horse.side ? '战马 ' + horse.hp + '/' + horse.maxHp : '坐骑';
+        drawMapLabel(label, x, y + 19, color);
+      }
     }
     if (active?.hp > 0) ellipse(ctx, px(active.x), py(active.y), 3.5, 3.5, '#fff0ae');
     ctx.restore();
@@ -2710,6 +2877,144 @@
     ctx.fillRect(x - width / 2, y - 12, width, 17);
     ctx.fillStyle = color;
     ctx.fillText(label, x, y);
+  }
+
+  function drawEcologyAura(unit, labelHeight) {
+    const army = unit.frontierArmy;
+    if (!army || unit.hp <= 0 || unit.structure) return;
+    const buffs = Object.keys(army.beastBuffs);
+    const revival = (unit.reviveProtectedUntil ?? 0) > battle.time;
+    const x = unit.x * sx;
+    const y = unit.y * sy;
+    if (frontier.terrainSpeedScale(unit) < 1) ellipse(ctx, x, y + 4, 20 * spriteScale, 5 * spriteScale, '#56604875');
+    if (buffs.length || revival || unit.heartGuardUntil) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(x, y + 4, 28 * spriteScale, 8 * spriteScale, 0, 0, Math.PI * 2);
+      ctx.strokeStyle = revival ? '#ffe9a0' : unit.heartGuardUntil ? '#c6bce4' : sides[unit.side].color;
+      ctx.shadowColor = ctx.strokeStyle;
+      ctx.shadowBlur = revival ? 11 : 4;
+      ctx.globalAlpha = revival ? .94 : .48;
+      ctx.lineWidth = revival ? 2.6 : 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (unit.outfit?.meal && unit.index % 2 === 0) {
+      const phase = reducedMotion ? .45 : (battle.time * .8 + unit.index * .17) % 1;
+      ellipse(ctx, x + (10 + phase * 6) * spriteScale, y - (36 + phase * 22) * spriteScale,
+        (4 + phase * 4) * spriteScale, (2 + phase * 2) * spriteScale, `rgba(245,210,152,${.3 * (1 - phase)})`);
+    }
+    if (unit.reviveToken) {
+      const iconY = y - ((labelHeight ?? 100) + 31) * spriteScale;
+      if (!ecologyView.icon(ctx, 'buff_revival', x, iconY, 16)) {
+        path(ctx, '#e8bd67', [x, iconY - 5], [x + 4, iconY], [x, iconY + 5], [x - 4, iconY]);
+      }
+    }
+    drawOutfitEffects(unit, x, y);
+  }
+
+  function drawEliteGround(unit) {
+    const level = ecology.outfittingCount(unit);
+    if (!level || unit.hp <= 0) return;
+    const scale = spriteScale * eliteScale(unit);
+    const spin = reducedMotion ? .8 : battle.time * 1.9 + unit.index * .7;
+    ctx.save();
+    ctx.translate(unit.x * sx, unit.y * sy + 4);
+    ctx.scale(scale, scale);
+    ellipse(ctx, 0, 0, 33 + level * 4, 11, '#d1a75123');
+    ctx.strokeStyle = ['#cfb287', '#eec36b', '#ffe28b'][level - 1];
+    ctx.lineWidth = level === 3 ? 2.7 : 1.6;
+    for (let ring = 0; ring < level; ring++) {
+      const start = spin * (ring === 1 ? -1 : 1) + ring * 2.1;
+      ctx.beginPath();
+      const width = 33 + ring * 7;
+      const depth = 9 + ring * 2.8;
+      ctx.ellipse(0, 0, width, depth, 0, start, start + Math.PI * 1.55);
+      ctx.stroke();
+      if (level >= 2) {
+        const x = width * Math.cos(start);
+        const y = depth * Math.sin(start);
+        path(ctx, '#ffdf96', [x - 4, y], [x, y - 3], [x + 4, y], [x, y + 3]);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawOutfitEffects(unit, x, y) {
+    const { weapon, armor } = unit.outfit ?? {};
+    const ward = unit.heartGuardUntil > battle.time;
+    const action = unit.action;
+    const light = armor === 'light' && unit.moving && !reducedMotion;
+    if (!(weapon && action) && !light && !ward) return;
+    const scale = spriteScale * eliteScale(unit);
+    const height = unit.cavalryRun ? 1.35 : 1;
+    ctx.save();
+    ctx.translate(x, y - rules.airHeight(unit.reaction) * spriteScale);
+    ctx.scale(scale * (action?.facing ?? unit.facing), scale);
+    if (light) {
+      for (let i = 1; i <= 3; i++) {
+        const offset = i * 14 + (battle.time * 37 % 14);
+        ellipse(ctx, -offset, -36 * height + i * 7, 19, 9, `rgba(133,218,190,${.26 - i * .05})`);
+      }
+    }
+    if (weapon && action && (action.kind === 'attack' || action.kind === 'skill')) {
+      const stacks = unit.edgeStacks ?? 0;
+      const shade = { blade: '#ffb457', blood: '#e75e66', pierce: '#92e5d9' }[weapon];
+      const pulse = reducedMotion ? 1 : .65 + .35 * Math.sin(battle.time * 18) ** 2;
+      ctx.globalAlpha = action.hit ? .93 : .58;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = shade;
+      ctx.lineWidth = (weapon === 'blade' ? 3 + stacks * .8 : 3.7) * pulse;
+      const reach = unit.profile.weapon === 'spear' ? 96 : 77;
+      const bow = unit.profile.weapon === 'bow';
+      const guardY = -59 * height;
+      ctx.beginPath();
+      ctx.moveTo(23, guardY + (bow ? 2 : 13));
+      ctx.quadraticCurveTo(reach * .66, guardY + (bow ? 8 : 19), reach, guardY - (bow ? 0 : 16));
+      ctx.stroke();
+      ctx.strokeStyle = weapon === 'blood' ? '#ffada3' : '#fff3c3';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      if (weapon === 'blade' && stacks) {
+        for (let i = 0; i < stacks; i++) {
+          const px = reach - 9 - i * 11;
+          const py = guardY + Math.sin(pulse * 4 + i) * 9;
+          ellipse(ctx, px, py, 2.5, 1.8, i % 2 ? '#fff0a3' : shade);
+        }
+      }
+      ctx.globalAlpha = 1;
+    }
+    if (ward) {
+      const center = -52 * height;
+      const shield = ctx.createRadialGradient(-14, center - 18, 3, 0, center, 68);
+      shield.addColorStop(0, '#bfa2eb17');
+      shield.addColorStop(.8, '#9875dc36');
+      shield.addColorStop(1, '#e9ca7a97');
+      ellipse(ctx, 0, center, 36 * height, 53 * height, shield);
+      ctx.beginPath();
+      ctx.ellipse(0, center, 36 * height, 53 * height, 0, -Math.PI * .78, Math.PI * .70);
+      ctx.strokeStyle = '#d4aeefba';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function residentWorkers(visibleBuildings) {
+    return visibleBuildings.flatMap(building => {
+      const key = building.ecologyKey;
+      if (key !== 'smith' && key !== 'kitchen') return [];
+      const army = battle.frontier.armies[building.side];
+      if (!(battle.units[army.gate]?.hp > 0)) return [];
+      const smith = key === 'smith';
+      const station = (smith ? building.smithStations : building.cookStations)?.[0];
+      if (!station) return [];
+      const head = army[smith ? 'smithQueue' : 'kitchenQueue'][0];
+      const working = head?.reserved && !ecology.orderBlock(battle, building.side, head);
+      const facing = battle.arena.camps.find(camp => camp.side === building.side).facing;
+      return [{ ...station, side: building.side, facing, resident: true, special: smith ? 'smith' : 'cook',
+        workOrder: working ? ecology.WORK_ORDERS[head.key] : null, workLeft: working ? head.workLeft : 0 }];
+    });
   }
 
   function draw() {
@@ -2737,10 +3042,21 @@
     if (frontierMode) {
       drawFrontierVerge(sx, sy);
       if (cavalryTest) drawCavalryRoute();
+      for (const den of battle.frontier.wildDens) {
+        if (!onCamera(den.center, 320)) continue;
+        const x = den.center.x * sx;
+        const y = den.center.y * sy;
+        const sleeping = battle.units[den.beast].hp <= 0;
+        ecologyView.den(ctx, den, battle.time, x, y, sx, sy, sleeping);
+        if (sleeping) drawMapLabel(`重生 ${Math.max(0, Math.ceil(den.respawnAt - battle.time))} 秒`, x, y + 39 * sy, ecology.BEASTS[den.key].color);
+      }
+      for (const stone of battle.frontier.stones) {
+        if (onCamera(stone, 220)) ecologyView.shot(ctx, stone, battle.time, sx, sy, true, reducedMotion);
+      }
     }
     const active = battle.aiDuel ? null : rules.player(battle);
     if (active) drawMedicineStations(active);
-    const units = frontierMode ? battle.units.filter(unit => onCamera(unit, unit.structure ? 480 : 265)) : [...battle.units];
+    const units = frontierMode ? battle.units.filter(unit => !unit.campWall && onCamera(unit, unit.structure ? 480 : 265)) : [...battle.units];
     const ordered = units.sort((a, b) => a.y - b.y);
     for (const unit of ordered) {
       const action = unit.action;
@@ -2748,36 +3064,46 @@
         if (action.left > action.rush) {
           drawWarning(unit, rules.area(unit), 1 - (action.left - action.rush) / action.windup);
         }
-      } else if (action?.kind === 'skill' && !action.hit) {
+      } else if ((action?.kind === 'skill' || action?.kind === 'volley') && !action.hit) {
         drawWarning(unit, rules.area(unit), Math.max(0, Math.min(1, 1 - action.left / action.windup)));
       }
     }
     for (const effect of battle.effects) {
       if (effect.type === 'cue' && effect.cue === 'banner' && (!frontierMode || onCamera(effect, effect.radius))) drawBannerPulse(effect);
       if (effect.type === 'impact' && effect.shape.type !== 'shield_bash' && (!frontierMode || onCamera(effect, 370))) drawImpact(effect);
+      if (effect.type === 'move-order' && (spectatorMode || effect.side === localSide())) drawMovementArrow(effect);
+      if (effect.type === 'relic-resonance' && onCamera(effect, 80)) drawRelicResonance(effect);
     }
     const labelHeights = [];
-    const visibleBuildings = frontierMode ? battle.arena.buildings.filter(building => onCamera(building, 480)) : [];
+    const hiddenLabels = new Set();
+    const visibleBuildings = frontierMode ? [...battle.arena.buildings, ...economyBuildings].filter(building => onCamera(building, 480)) : [];
     const visibleBoulders = frontierMode ? battle.arena.obstacles.filter(obstacle =>
-      obstacle.type === 'boulder' && onCamera(obstacle, 200)) : [];
+      frontierRock(obstacle) && onCamera(obstacle, 200)) : [];
     const visibleFlags = frontierMode ? battle.frontier.points.filter(point => !point.inactive && onCamera(point.marker,
       point.type === 'plaza' ? Math.max(170, -LARGE_FLAGPOLE_TOP * spriteScale / sy) : 170))
       .map(point => ({ ...point.marker, capturePost: point })) : [];
-    const horse = battle.frontier?.horse;
-    const scenery = frontierMode ? [...ordered, ...visibleBuildings, ...visibleBoulders, ...visibleFlags] : ordered;
-    if (!spectatorMode && horse?.rider === null && onCamera(horse, 200)) scenery.push(horse);
+    const scenery = frontierMode ? [...ordered, ...visibleBuildings, ...visibleBoulders, ...visibleFlags,
+      ...residentWorkers(visibleBuildings)] : ordered;
+    if (frontierMode && !spectatorMode) for (const horse of frontierHorses()) {
+      const visible = horse.hp !== 0 || battle.time + finishTime - horse.fallenAt < .8;
+      if (visible && horse.rider === null && onCamera(horse, 200)) scenery.push(horse);
+    }
     if (frontierMode) scenery.sort(byFrontierFoot);
     for (const unit of scenery) {
       if (unit.capturePost) {
         drawPostFlag(unit.capturePost, active, captures.get(unit.capturePost.name));
         continue;
       }
-      if (unit === horse) {
-        drawParkedHorse(horse);
+      if (unit.type === 'warhorse' || unit === battle.frontier?.horse) {
+        drawParkedHorse(unit);
         continue;
       }
-      if (unit.type === 'boulder') {
+      if (frontierRock(unit)) {
         drawFrontierBoulder(unit);
+        continue;
+      }
+      if (unit.resident) {
+        ecologyView.drawUnit(ctx, unit, battle.time, unit.x * sx, unit.y * sy, spriteScale, sides[unit.side].cloth, reducedMotion);
         continue;
       }
       if (unit.kind) {
@@ -2786,6 +3112,7 @@
       }
       if (unit.structure) {
         drawFrontierGate(unit);
+        drawDoorwayTraffic(unit, ordered, active, hiddenLabels);
         continue;
       }
       if (unit.hp <= 0 && (frontierMode || (commanderMode && unit.side === 'enemy') ||
@@ -2814,18 +3141,28 @@
           reaction: launch || slam ? null : unit.reaction }, false, 1 - t);
         ctx.restore();
       } else {
+        if (frontierMode) drawEliteGround(unit);
+        if (strategistView() && selectedSquad.has(unit) && unit.hp > 0) {
+          ellipse(ctx, unit.x * sx, unit.y * sy + 4 * spriteScale, 33 * spriteScale, 10 * spriteScale, '#7cfcae');
+          ellipse(ctx, unit.x * sx, unit.y * sy + 4 * spriteScale, 29 * spriteScale, 7 * spriteScale, '#344d36');
+        }
         labelHeights[unit.index] = drawUnit(unit, unit === active);
+        if (frontierMode) {
+          drawEcologyAura(unit, labelHeights[unit.index]);
+          drawTacticalEffects(unit, labelHeights[unit.index]);
+        }
       }
     }
+    for (const stone of battle.frontier?.stones ?? []) ecologyView.shot(ctx, stone, battle.time, sx, sy, false, reducedMotion);
     for (const arrow of battle.arrows ?? []) if (!frontierMode || onCamera(arrow, 160)) drawFlyingArrow(arrow);
     for (const wave of battle.waves) if (!frontierMode || onCamera(wave, 170)) drawFlyingWave(wave);
     for (const effect of battle.effects) {
       if (effect.type === 'impact' && effect.shape.type === 'shield_bash' && (!frontierMode || onCamera(effect, 160))) drawImpact(effect);
     }
     const labels = [];
-    if (active?.hp > 0) drawLabel(active, true, labels, labelHeights[active.index]);
+    if (active?.hp > 0 && !hiddenLabels.has(active.index)) drawLabel(active, true, labels, labelHeights[active.index]);
     for (const unit of ordered) {
-      if (unit === active || unit.hp <= 0 || unit.structure) continue;
+      if (unit === active || unit.hp <= 0 || unit.structure || hiddenLabels.has(unit.index)) continue;
       if (drillMode && unit.index !== 6) continue;
       if (unit.cavalryRun) {
         const armyName = battle.arena.camps.find(camp => camp.side === unit.side).name;
@@ -2838,13 +3175,15 @@
         ctx.fillRect(x - 15, y, 30, 3);
         ctx.fillStyle = color;
         ctx.fillRect(x - 15, y, 30 * unit.hp / unit.maxHp, 3);
-      } else if (commanderMode && unit.profile.role !== 'commander') {
+        drawEliteStars(x + 19, y + 1, ecology.outfittingCount(unit));
+      } else if (commanderMode && unit.profile.role !== 'commander' && !unit.neutral && !unit.special) {
         const x = unit.x * sx - 19 * spriteScale;
         const y = unit.y * sy - (labelHeights[unit.index] || 99) * spriteScale;
         ctx.fillStyle = '#39282a';
         ctx.fillRect(x, y, 38 * spriteScale, 3);
         ctx.fillStyle = frontierMode ? sides[unit.side].color : '#ee9d88';
         ctx.fillRect(x, y, 38 * spriteScale * unit.hp / unit.maxHp, 3);
+        drawEliteStars(x + 38 * spriteScale + 6, y + 1, ecology.outfittingCount(unit));
       } else drawLabel(unit, false, labels, labelHeights[unit.index]);
     }
     ctx.textAlign = 'center';
@@ -2854,7 +3193,7 @@
       if (effect.type !== 'number' || remaining <= 0 || (frontierMode && !onCamera(effect, 155))) continue;
       ctx.globalAlpha = Math.min(1, remaining / .32);
       ctx.fillStyle = effect.color;
-      const amount = effect.amount > 0 ? `+${effect.amount}` : String(effect.amount);
+      const amount = effect.text ?? (effect.amount > 0 ? `+${Math.round(effect.amount)}` : String(Math.round(effect.amount)));
       const rise = reducedMotion ? 0 : 28 * (1 - remaining / effect.duration);
       const x = effect.x * sx;
       const y = stackLabel(labels, x, effect.y * sy - 120 * spriteScale - rise,
@@ -2867,9 +3206,76 @@
       const labels = { broken: '冲散', braced: '架枪截停', shielded: '盾阵减速', short: '助跑受阻' };
       drawMapLabel(labels[effect.cavalryOutcome], effect.x * sx, effect.y * sy - 52, '#f9dfa6');
     }
-    if (frontierMode) drawCaptureLabels(captures);
+    if (frontierMode) {
+      drawCaptureLabels(captures);
+      for (const effect of battle.effects) {
+        if (effect.cue === 'border-capture' && onCamera(effect, 420)) {
+          drawMapLabel(`${effect.name} · 夺关`, effect.x * sx, effect.y * sy - 200 * spriteScale, sides[effect.side].color);
+        }
+      }
+    }
     ctx.restore();
+    if (selectionDrag && !selectionDrag.map && strategistView()) {
+      const { x, y, width, height } = selectionBounds(selectionDrag);
+      ctx.strokeStyle = '#a0f7a1';
+      ctx.fillStyle = '#97f99126';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(x, y, width, height);
+      ctx.strokeRect(x, y, width, height);
+    }
     if (frontierMode) drawFrontierMap(active, false, captures);
+  }
+
+  function drawMovementArrow(effect) {
+    const x = effect.x * sx;
+    const y = effect.y * sy;
+    const angle = Math.atan2((effect.y - effect.fromY) * sy, (effect.x - effect.fromX) * sx);
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.globalAlpha = Math.min(1, effect.life / .45);
+    path(ctx, effect.target ? '#f3aa7c' : '#b2f0a4', [18, 0], [0, -11], [0, -5], [-27, -5], [-27, 5], [0, 5], [0, 11]);
+    ctx.restore();
+  }
+
+  function drawRelicResonance({ x, y, life, duration, radius, color }) {
+    const fading = Math.max(0, life / duration);
+    const expansion = reducedMotion ? 1 : .45 + .55 * (1 - fading);
+    ctx.save();
+    ctx.globalAlpha = fading * .75;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(x * sx, y * sy, radius * sx * expansion, radius * sy * expansion, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawTacticalEffects(unit, labelHeight) {
+    const stance = STANCES[unit.battleStance];
+    const x = unit.x * sx;
+    const y = unit.y * sy;
+    if (unit.advanceUntil > battle.time) {
+      ctx.save();
+      ctx.translate(x, y + 4 * spriteScale);
+      ctx.scale(spriteScale, spriteScale);
+      ctx.rotate(Math.atan2(unit.dy * sy, unit.dx * sx));
+      ctx.globalAlpha = .70;
+      for (const n of [-8, 0, 8]) strokeSegment(-39 - Math.abs(n), n, -17, n, '#dceeb2', 1.7);
+      ctx.restore();
+    }
+    if (!stance || (unit !== rules.player(battle) && !selectedSquad.has(unit) && !unit.squadTactic && unit.index % 3 !== 0)) return;
+    const px = x - 21 * spriteScale;
+    const py = y - ((labelHeight ?? 100) + 2) * spriteScale;
+    const size = Math.max(7, 10 * spriteScale);
+    path(ctx, '#221d18e8', [px, py - size], [px + size, py], [px, py + size], [px - size, py]);
+    ctx.save();
+    ctx.fillStyle = stance.color;
+    ctx.font = `700 ${Math.max(9, 11 * spriteScale)}px "Microsoft YaHei", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(stance.mark, px, py);
+    ctx.restore();
   }
 
   function createCard(unit) {
@@ -3003,6 +3409,12 @@
       return;
     }
     if (cavalryTest) syncCavalryHUD();
+    if (battle.frontier?.wildZones.length) {
+      syncEconomyHUD();
+      const fighter = rules.player(battle);
+      byId('frontier-terrain').hidden = showOverview || battle.phase !== 'fighting' ||
+        !fighter?.hp || frontier.terrainSpeedScale(fighter) === 1;
+    }
     const second = frontierMode ? Math.max(0, Math.ceil(frontier.TIME_LIMIT - battle.time)) : Math.floor(battle.time);
     const finished = battle.phase !== 'ready' && battle.phase !== 'fighting';
     const showResult = finished && finishTime >= .30;
@@ -3013,7 +3425,9 @@
     const mounted = rules.isMounted(battle, fighter);
     const cavalry = fighter?.profile.role === 'cavalry';
     const tactician = fighter?.profile.commanderKey === 'tactician';
+    const bowCommander = Boolean(fighter?.profile.volley);
     const bannerCooldown = cooldownText(fighter?.bannerCooldown);
+    const volleyCooldown = cooldownText(fighter?.volleyCooldown);
     const bannerActive = battle.phase === 'fighting' && rules.hasBannerBuff(battle, fighter);
     const crossbow = Boolean(fighter?.crossbow);
     const mountedJumping = Boolean(fighter?.jump?.mounted);
@@ -3028,12 +3442,25 @@
     const leaders = frontierMode ? battle.arena.camps.map(({ side }) => battle.units[battle.frontier.armies[side].commander]) : [];
     const roster = armyCounts ? armyCounts.map((count, i) => `${count}/${leaders[i]?.profile.commanderKey ?? ''}/${leaders[i]?.hp > 0}`).join('|')
       : battle.units.map(unit => `${unit.hp}/${cooldownText(unit.skillCooldown)}`).join('|');
-    const recruitReady = frontierMode && !spectatorMode && frontier.availableRecruits(battle, 'ally', false) > 0;
-    const allyArmy = frontierMode ? battle.frontier.armies.ally : null;
-    const allyRallying = frontierMode ? battle.units.filter(u => u.side === 'ally' && u.hp > 0 && u.squadRole === 'RALLYING').length : 0;
-    const frontierMeta = frontierMode ? `${battle.frontier.passBattleStarted}|${allyArmy.topTarget}|${allyArmy.criticalThreat?.node ?? ''}|${allyArmy.recruitTemplate?.key ?? ''}|${allyRallying}` : '';
+    const sideOfPlayer = localSide();
+    const ownHorse = battle.frontier?.horses?.[sideOfPlayer];
+    const horseSeconds = Math.max(0, Math.ceil((ownHorse?.reviveAt ?? 0) - battle.time));
+    const horseCallable = rules.canCallWarhorse(battle, sideOfPlayer);
+    const selectedUnits = strategistView() ? selectionIndices().map(index => battle.units[index]) : [];
+    const orderSummary = selectedUnits.map(unit =>
+      `${unit.index}/${unit.battleStance}/${unit.tacticalOrder?.kind}/${Boolean(unit.advanceUntil)}${Boolean(unit.manualOrder)}`).join(';');
+    const recruitReady = frontierMode && !spectatorMode && frontier.availableRecruits(battle, sideOfPlayer, false) > 0;
+    const allyArmy = frontierMode ? battle.frontier.armies[sideOfPlayer] : null;
+    const allyRallying = frontierMode ? battle.units.filter(u => u.side === sideOfPlayer && u.hp > 0 && u.squadRole === 'RALLYING').length : 0;
+    const secondsLeft = at => Math.max(0, Math.ceil((at ?? 0) - battle.time));
+    const frontierMeta = frontierMode ? [battle.frontier.passBattleStarted, allyArmy.topTarget, allyArmy.criticalThreat?.node,
+      allyArmy.recruitTemplate?.key, allyRallying, allyArmy.battleStance, secondsLeft(allyArmy.chargeReadyAt),
+      secondsLeft(allyArmy.stanceReadyAt), orderSummary, orderHintUntil > battle.time, Object.keys(allyArmy.commanderRelics)].join('|') : '';
     const medicineState = `${Boolean(medicine)}|${canBandage}|${bandaging}|${resting}|${readyForMedicine}|${fighter?.hp === fighter?.maxHp}`;
-    const snapshot = `${battle.phase}|${showResult}|${showOverview}|${battle.selected}|${second}|${roster}|${recruitReady}|${frontierMeta}|${supplies.join('/')}|${gateHealth.join('/')}|${cooldownText(fighter?.skillCooldown)}|${cooldownText(fighter?.dashCooldown)}|${cooldownText(fighter?.attackCooldown)}|${attackStage}|${aerial}|${mounted}|${mountedJumping}|${medicineState}|${bannerCooldown}|${bannerActive}|${crossbow}`;
+    const snapshot = [battle.phase, showResult, showOverview, battle.selected, second, roster, recruitReady, frontierMeta, supplies,
+      gateHealth, cooldownText(fighter?.skillCooldown), cooldownText(fighter?.dashCooldown), cooldownText(fighter?.attackCooldown),
+      attackStage, aerial, mounted, mountedJumping, medicineState, ownHorse?.hp, ownHorse?.maxHp, horseSeconds, horseCallable,
+      fighter?.sweepCharges, secondsLeft(fighter?.sweepRechargeAt), bannerCooldown, volleyCooldown, bannerActive, crossbow].join('|');
     if (snapshot === lastHUD) return;
     lastHUD = snapshot;
     const playing = battle.phase === 'fighting';
@@ -3057,7 +3484,8 @@
       for (const [i, { side, name }] of battle.arena.camps.entries()) {
         const army = battle.frontier.armies[side];
         const leader = leaders[i];
-        const detail = [army.persona?.label, leader && `${leader.profile.name} ${leader.hp > 0 ? '在阵' : '阵亡'}`].filter(Boolean);
+        const detail = [army.persona?.label, leader && `${leader.profile.name} ${leader.hp > 0 ? '在阵' : '阵亡'}`,
+          army.strategistProfile && `军师 · ${army.strategistProfile.name}`].filter(Boolean);
         const strength = byId(`frontier-${side}`);
         strength.textContent = armyCounts[i];
         strength.title = `${name}（${detail.join(' · ')}）\n士兵 ${armyCounts[i]} / ${frontier.ARMY_CAP}`;
@@ -3067,13 +3495,29 @@
         grain.title = gateHealth[i] ? `每秒产粮 ${army.income.toFixed(1)}，库存上限 ${frontier.GRAIN_CAP}` : '寨破';
       }
       if (spectatorMode) return;
+      const strategist = fighter?.special === 'strategist';
+      horseStatus.hidden = !ownHorse;
+      if (ownHorse) {
+        horseReadout.textContent = ownHorse.hp > 0 ? `战马 ${ownHorse.hp}/${ownHorse.maxHp}`
+          : horseSeconds ? `战马重整 ${horseSeconds} 秒` : '战马已倒下';
+        horseRevive.hidden = ownHorse.hp > 0 || ownHorse.reviveAt == null;
+        horseRevive.disabled = !horseCallable;
+      }
+      const other = battle.units[strategist ? allyArmy.commander : allyArmy.strategist];
+      const relief = strategist && !other?.hp && battle.units.some(unit => unit.hp > 0 && unit.side === sideOfPlayer &&
+        ecology.regular(unit) && !unit.cavalryRun);
+      frontierSwitch.disabled = !playing || !(other?.hp || relief);
+      frontierSwitch.querySelector('span').textContent = strategist ? relief ? '切换士兵' : '切换主将' : '切换军师';
+      fieldOrders.hidden = !strategist;
+      strategistHint.hidden = !strategist;
+      combatActions.hidden = strategist;
       frontierRecruit.disabled = !playing || showOverview || !recruitReady;
       const tplLabel = allyArmy.recruitTemplate?.label ?? '均衡推进组';
       frontierRecruit.title = `每兵 4 军粮 · 下一批：${tplLabel}`;
       objective.hidden = !playing;
-      const [home] = battle.arena.camps;
+      const home = battle.arena.camps.find(camp => camp.side === sideOfPlayer);
       const { points, armies, passBattleStarted } = battle.frontier;
-      const nextHome = [points[home.supplyPost], points[home.forwardPost]].find(post => post.owner !== 'ally');
+      const nextHome = [points[home.supplyPost], points[home.forwardPost]].find(post => post.owner !== sideOfPlayer);
       let orders = nextHome ? `夺取${nextHome.name} · 争夺雁回关` : '争夺雁回关';
       if (allyArmy.criticalThreat) {
         orders = `急援${allyArmy.criticalThreat.name}`;
@@ -3081,11 +3525,11 @@
         const top = allyArmy.topTarget;
         if (top < points.length) {
           const post = points[top];
-          const verb = post.contested ? '破局' : post.owner === 'ally' ? '固守' : '夺取';
+          const verb = post.contested ? '破局' : post.owner === sideOfPlayer ? '固守' : '夺取';
           orders = `${verb}${post.name}`;
         } else {
           const targetCamp = battle.arena.camps[top - points.length];
-          if (targetCamp && targetCamp.side !== 'ally' && battle.units[armies[targetCamp.side].gate].hp > 0) {
+          if (targetCamp && targetCamp.side !== sideOfPlayer && battle.units[armies[targetCamp.side].gate].hp > 0) {
             orders = `突袭${targetCamp.post}`;
           }
         }
@@ -3096,9 +3540,35 @@
           ? cfg.earlyRallyMinSize : cfg.standardRallyMinSize;
         orders += ` · 集结 ${allyRallying}/${minSize}`;
       }
-      const text = gateHealth[0] <= 0 ? '青玉军主寨已破 · 观战中'
+      const text = battle.units[allyArmy.gate].hp <= 0 ? home.name + '主寨已破 · 观战中'
         : observing ? '等待援军' : orders;
       if (objective.textContent !== text) objective.textContent = text;
+      if (strategist) {
+        const cooldown = Math.max(0, Math.ceil(allyArmy.chargeReadyAt - battle.time));
+        const changing = Math.max(0, Math.ceil(allyArmy.stanceReadyAt - battle.time));
+        const inactive = !playing || showOverview || !fighter.hp;
+        orderHint.textContent = orderHintUntil > battle.time ? '请先右键选兵' : selectedUnits.length ? `已选 ${selectedUnits.length}` : '';
+        stanceCooldown.textContent = changing ? `${changing} 秒` : selectedUnits.length ? '选中部队' : '野战全军';
+        for (const button of fieldOrderButtons) {
+          const kind = button.dataset.fieldOrder;
+          button.disabled = inactive || (kind === 'advance' && cooldown > 0);
+          button.setAttribute('aria-pressed', String(Boolean(selectedUnits.length) && selectedUnits.every(unit =>
+            kind === 'advance' ? unit.advanceUntil > battle.time : kind === 'auto' ? !unit.manualOrder && !unit.tacticalOrder
+              : unit.tacticalOrder?.kind === kind)));
+          if (kind === 'advance') button.querySelector('output').textContent = cooldown ? `${cooldown}s` : '';
+        }
+        for (const button of stanceButtons) {
+          const stance = button.dataset.stance;
+          button.disabled = inactive || changing > 0;
+          button.setAttribute('aria-pressed', String(selectedUnits.length ? selectedUnits.every(unit => unit.battleStance === stance)
+            : allyArmy.battleStance === stance));
+        }
+        selected.textContent = fighter.hp > 0 ? `操控 · ${fighter.profile.name}` : '观战';
+        byId('skirmish-move-label').textContent = '移动视野';
+        for (const hint of [jumpHint, horseJumpHint, flourishHint, mountHint]) hint.hidden = true;
+        canvas.setAttribute('aria-label', '军师视角，WASD 移动视野，空格回营，左键拖动视野，点击小地图跳转，右键选兵并下令');
+        return;
+      }
     } else {
       allyCount.textContent = rules.count(battle, 'ally');
       enemyCount.textContent = rules.count(battle, 'enemy');
@@ -3117,17 +3587,20 @@
     }
     selected.textContent = aiDuel ? 'AI 对练 · 观战' : observing ? '观战' : `操控 · ${fighter.profile.name}${mounted ? '（骑乘）' : ''}`;
     byId('skirmish-move-label').textContent = cavalry ? '转向 · 持续奔跑' : '移动';
-    jumpHint.hidden = observing || mounted || !fighter.profile.airAttack;
-    jumpHint.lastElementChild.textContent = tactician ? '后跃返射' : '下劈';
+    jumpHint.hidden = observing || mounted || (!fighter.profile.airAttack && !bowCommander);
+    jumpHint.lastElementChild.textContent = bowCommander ? '重射' : tactician ? '后跃返射' : '下劈';
     horseJumpHint.hidden = observing || !mounted;
     flourishHint.hidden = observing || mounted || (!fighter.profile.flourish && !tactician);
     flourishHint.lastElementChild.textContent = tactician ? '短按举旗 / 长按连弩' : '长按摇枪花';
-    bannerButton.hidden = observing || mounted || !tactician;
+    bannerButton.hidden = observing || (!tactician && !bowCommander);
     bannerButton.disabled = !playing || showOverview || bannerButton.hidden;
     bannerButton.classList.toggle('is-rallied', bannerActive);
-    bannerButton.querySelector('b').textContent = crossbow ? fighter.profile.crossbow.name : '扬旗督战';
-    bannerStatus.textContent = bannerCooldown || (bannerActive ? '战意' : '');
-    mountHint.hidden = !frontierMode || observing || fighter.profile.role !== 'commander';
+    bannerButton.querySelector('b').textContent = bowCommander ? fighter.profile.volley.name : crossbow ? fighter.profile.crossbow.name : '扬旗督战';
+    bannerButton.querySelector('small').textContent = bowCommander ?
+      ecology.hasRelic(fighter, 'sunset') ? '四轮散射，可半速走射' : fighter.profile.volley.description :
+      mounted ? '短按举旗' : '短按举旗 / 长按连弩';
+    bannerStatus.textContent = bowCommander ? volleyCooldown : bannerCooldown || (bannerActive ? '战意' : '');
+    mountHint.hidden = !frontierMode || observing || ownHorse?.hp === 0 || fighter.profile.role !== 'commander';
     mountHint.lastElementChild.textContent = mounted ? '下马' : '上下马';
     medicineButton.hidden = !medicine;
     medicineButton.disabled = !canBandage;
@@ -3136,26 +3609,248 @@
       : !medicine?.carried ? '靠近补给处领药' : mounted ? '下马后可包扎'
       : playing && fighter.hp === fighter.maxHp ? '生命已满' : '包扎恢复 25% 生命';
     medicineCount.textContent = readyForMedicine;
-    const controls = tactician ? TACTICIAN_CONTROLS : fighter.profile.commanderKey === 'vanguard' ? COMMANDER_CONTROLS
+    const controls = bowCommander ? BOW_COMMANDER_CONTROLS : tactician ? TACTICIAN_CONTROLS : fighter?.profile.commanderKey === 'vanguard' ? COMMANDER_CONTROLS
       : cavalry ? CAVALRY_CONTROLS : TRAINING_CONTROLS;
     canvas.setAttribute('aria-label', aiDuel ? 'AI 对练，青方和赤方自动交手'
       : frontierMode ? `四军争关，${controls}，E 上下马，H 使用伤药，M 全图，R 征兵`
       : trainingMode ? controls : `${controls}，数字 1 或 2 换将`);
+    if (!fighter) {
+      for (const button of Object.values(buttons)) button.disabled = true;
+      return;
+    }
     const rideCombo = fighter.profile.mountedCombo ?? mountedCombo;
     const attackCount = mounted && !cavalry ? rideCombo.attacks.length : fighter.profile.attacks.length;
     const bow = fighter.profile.weapon === 'bow';
     buttons.attack.querySelector('b').textContent = bow || cavalry ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
       : attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : mounted ? rideCombo.NAME : tactician ? '惊鸿三剑' : '普攻';
-    buttons.attack.querySelector('small').textContent = bow ? '自动瞄准对手，可按住连射'
+    buttons.attack.querySelector('small').textContent = bowCommander && !mounted ? '慢步拉弓，可按住连射' : bow ? '自动瞄准对手，可按住连射'
       : cavalry ? '沿骑行方向轻刺，按住 J 可连续出枪' : '按住 J 或补按接招';
-    buttons.skill.querySelector('b').textContent = fighter.profile.skill.name;
-    buttons.skill.querySelector('small').textContent = fighter.profile.skill.description;
+    const skill = mounted && !cavalry ? rules.mountedSkill(fighter) : fighter.profile.skill;
+    buttons.skill.querySelector('b').textContent = skill.name;
+    buttons.skill.querySelector('small').textContent = skill.description;
     buttons.dash.hidden = cavalry;
+    const blink = ecology.hasRelic(fighter, 'blink');
+    buttons.dash.querySelector('b').textContent = blink ? '缩地' : bowCommander ? '翻滚' : '闪避';
+    buttons.dash.querySelector('small').textContent = blink ? '穿阵后留下剑风' : bowCommander ? '可取消快射后摇' : '快速位移';
     for (const [kind, button] of Object.entries(buttons)) {
       button.disabled = !playing || observing || showOverview ||
         (crossbow && kind !== 'dash') ||
-        (mounted && (mountedJumping || (kind !== 'attack' && !(cavalry && kind === 'skill'))));
-      button.querySelector('output').textContent = cooldownText(fighter[`${kind}Cooldown`]);
+        (mounted && (mountedJumping || kind === 'dash'));
+      button.querySelector('output').textContent = kind === 'skill' && fighter.sweepCharges != null
+        ? `${fighter.sweepCharges}/2${fighter.sweepRechargeAt ? ' · ' + Math.max(0, Math.ceil(fighter.sweepRechargeAt - battle.time)) + 's' : ''}`
+        : cooldownText(fighter[`${kind}Cooldown`]);
+    }
+  }
+
+  function buffBadge(mark, label, icon) {
+    const badge = document.createElement('span');
+    badge.className = 'frontier-buff';
+    badge.title = label;
+    badge.setAttribute('aria-label', label);
+    if (icon) {
+      const image = document.createElement('canvas');
+      image.width = image.height = 24;
+      if (ecologyView.icon(image.getContext('2d'), icon, 12, 12, 20)) {
+        image.setAttribute('aria-hidden', 'true');
+        badge.append(image);
+        return badge;
+      }
+    }
+    badge.textContent = mark;
+    return badge;
+  }
+
+  function makeEconomyOrders() {
+    const orders = Object.entries(ecology.WORK_ORDERS);
+    const groups = [
+      ['frontier-weapon-orders', orders.filter(([, order]) => order.stockKey === 'weaponStock')],
+      ['frontier-armor-orders', orders.filter(([, order]) => order.stockKey === 'armorStock')],
+      ['frontier-hunter-order', [['hunter', { name: '招募猎户 ×3', detail: '三人共领一份武器、防具与料理' }]]],
+      ['frontier-kitchen-orders', orders.filter(([, order]) => order.stockKey === 'mealStock')],
+      ['frontier-siege-orders', orders.filter(([, order]) => order.queue === 'workshopQueue')],
+    ];
+    return groups.flatMap(([id, entries]) => entries.map(([key, spec]) => {
+      const order = ecology.WORK_ORDERS[key];
+      const card = document.createElement('div');
+      card.className = 'frontier-order-card';
+      card.dataset.key = key;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'frontier-order-button';
+      button.dataset.order = key;
+      const label = document.createElement('strong');
+      label.textContent = spec.name;
+      const price = document.createElement('small');
+      price.textContent = order ? `${order.cost} ${order.resource === 'iron' ? '铁' : '肉'}/批`
+        : `${ecology.SPECIALS.hunter.grain} 粮 ${ecology.SPECIALS.hunter.iron} 铁`;
+      const stock = document.createElement('span');
+      stock.dataset.stock = key;
+      stock.className = 'frontier-stock-status';
+      const details = document.createElement('span');
+      details.className = 'frontier-order-details';
+      details.append(price, stock);
+      button.append(label, details);
+      const description = [spec.detail, price.textContent, order?.stockKey && `每批 ${order.portions} 份`,
+        order && '左键追加，右键减少'].filter(Boolean).join(' · ');
+      button.title = description;
+      const slot = document.createElement('div');
+      slot.className = 'frontier-order-slot';
+      const status = document.createElement('span');
+      status.className = 'frontier-order-status';
+      const actions = document.createElement('div');
+      actions.className = 'frontier-order-actions';
+      const amount = document.createElement('output');
+      amount.className = 'frontier-order-amount';
+      actions.append(amount);
+      const tools = Object.fromEntries([
+        ['add', '+', '追加一批'],
+        ['remove', '−', '减少一批'],
+        ['priority', '顶', '置顶加急，保留已扣材料与进度'],
+        ['cancel', '退', '取消正在制作的一批并退料'],
+      ].map(([change, icon, title]) => {
+        const tool = document.createElement('button');
+        tool.type = 'button';
+        tool.textContent = icon;
+        tool.title = title;
+        tool.setAttribute('aria-label', `${spec.name} · ${title}`);
+        tool.dataset.change = change;
+        tool.addEventListener('click', () => issueEconomyOrder(key, change));
+        actions.append(tool);
+        return [change, tool];
+      }));
+      const progress = document.createElement('progress');
+      progress.className = 'frontier-stock-progress';
+      progress.max = order?.duration ?? 1;
+      progress.setAttribute('aria-label', `${spec.name}制作进度`);
+      progress.hidden = true;
+      actions.hidden = true;
+      slot.append(status, actions);
+      card.append(button, slot, progress);
+      byId(id).append(card);
+      return { card, button, key, order, stock, description, slot, status, actions, amount, progress, tools };
+    }));
+  }
+
+  let relicCommander;
+  let relicButtons = [];
+
+  function syncRelics(side, army, commander) {
+    const key = commander?.profile.commanderKey;
+    if (key !== relicCommander) {
+      relicCommander = key;
+      relicButtons = ecology.relicsFor(commander).map(([relic, spec]) => {
+        const button = document.createElement('button');
+        const name = document.createElement('strong');
+        const tag = document.createElement('small');
+        const price = document.createElement('span');
+        button.type = 'button';
+        button.dataset.relic = relic;
+        button.title = spec.detail;
+        name.textContent = spec.name;
+        tag.textContent = spec.tag;
+        button.append(name, tag, price);
+        button.addEventListener('click', () => {
+          if (lan) lan.action('commander-relic', { key: relic });
+          else rules.requestCommanderRelic(battle, relic, side);
+          syncHUD();
+        });
+        return { button, price, relic, spec };
+      });
+      byId('frontier-relic-orders').replaceChildren(...relicButtons.map(({ button }) => button));
+    }
+    for (const { button, price, relic, spec } of relicButtons) {
+      const bought = !!army.commanderRelics[relic];
+      button.disabled = !ecology.canBuyRelic(battle, side, relic);
+      button.toggleAttribute('data-purchased', bought);
+      price.textContent = bought ? '已购' : `${spec.price} 铁`;
+    }
+  }
+
+  function syncEconomyHUD() {
+    const { armies } = battle.frontier;
+    const sideOfPlayer = localSide();
+    const timer = value => Math.max(0, Math.ceil(value - battle.time));
+    const own = armies[sideOfPlayer];
+    const commander = battle.units[own.commander];
+    const hunters = battle.units.filter(unit => unit.special === 'hunter' && unit.side === sideOfPlayer && unit.hp > 0).length;
+    const queueSignature = ecology.QUEUES.flatMap(queue => own[queue].map(entry =>
+      [entry.key, entry.count, entry.reserved, Math.ceil(entry.workLeft * 4), ecology.orderBlock(battle, sideOfPlayer, entry)]));
+    const signature = [battle.phase, showOverview, sideOfPlayer, hunters, commander?.profile.commanderKey,
+      commander?.hp > 0, Object.keys(own.commanderRelics).join(','), ...queueSignature, ...Object.values(own.workshopReady).map(timer),
+      ...Object.values(own.engineSlots).map(index => battle.units[index]?.hp > 0),
+      ...Object.values(armies).flatMap(army => [Math.floor(army.iron + .0001), Math.floor(army.grain + .0001), Math.floor(army.meat),
+        ...Object.values(army.weaponStock), ...Object.values(army.armorStock), ...Object.values(army.mealStock),
+        battle.units[army.gate].hp > 0, ...Object.entries(army.beastBuffs).map(([key, until]) => key + timer(until))])].join('|');
+    if (signature === lastEconomy) return;
+    lastEconomy = signature;
+    const total = inventory => Object.values(inventory).reduce((sum, count) => sum + count, 0);
+    for (const [side, army] of Object.entries(armies)) {
+      const resources = document.querySelector(`[data-eco="${side}"]`);
+      const badges = document.querySelector(`[data-buffs="${side}"]`);
+      const alive = battle.units[army.gate].hp > 0;
+      resources.textContent = alive ? `铁 ${Math.floor(army.iron + .0001)} · 肉 ${Math.floor(army.meat)}` : '';
+      resources.title = `武器 ${total(army.weaponStock)} 件 · 防具 ${total(army.armorStock)} 件 · 备餐 ${total(army.mealStock)} 份`;
+      const list = [];
+      if (alive) {
+        for (const [key, until] of Object.entries(army.beastBuffs)) {
+          const buff = ecology.BEASTS[key];
+          list.push(buffBadge(buff.mark, `${buff.buff} · ${timer(until)} 秒`));
+        }
+        for (const [key, stock] of Object.entries(army.mealStock)) {
+          if (!stock) continue;
+          const dish = ecology.MEALS[key];
+          list.push(buffBadge(dish.mark, `${dish.name} · ${stock} 份 · ${dish.detail}`,
+            { roast: 'buff_max_health', broth: 'buff_regeneration', revive: 'buff_revival', tiger: 'buff_move_speed' }[key]));
+        }
+      }
+      badges.replaceChildren(...list);
+      badges.hidden = !list.length;
+    }
+    if (spectatorMode) return;
+
+    syncRelics(sideOfPlayer, own, commander);
+    const operating = battle.phase === 'fighting' && battle.units[own.gate].hp > 0 && !showOverview;
+    for (const { card, button, key, order, stock, description, slot, status, actions, amount, progress, tools } of economyButtons) {
+      const queue = order ? own[order.queue] : [];
+      const index = queue.findIndex(entry => entry.key === key);
+      const entry = queue[index];
+      const count = entry?.count ?? 0;
+      const addable = operating && rules.availableEconomy(battle, key, sideOfPlayer);
+      button.disabled = !operating || (!order && !addable);
+      button.setAttribute('aria-disabled', String(!addable));
+      button.toggleAttribute('data-at-cap', count >= ecology.ORDER_LIMIT);
+      if (!order) stock.textContent = `在队 ${hunters}/${ecology.SPECIALS.hunter.limit}`;
+      else if (order.stockKey) stock.textContent = `库存 ${own[order.stockKey][order.recipe]}`;
+      else {
+        const present = battle.units[own.engineSlots[key]]?.hp > 0;
+        const cooldown = timer(own.workshopReady[key] ?? 0);
+        stock.textContent = present ? '在阵 1/1' : cooldown ? `冷却 ${cooldown} 秒` : '可装配';
+      }
+      actions.hidden = !count;
+      status.hidden = Boolean(count);
+      status.textContent = order ? '可订' : '';
+      if (count) {
+        const block = index === 0 ? ecology.orderBlock(battle, sideOfPlayer, entry) : null;
+        const info = block ? { iron: '欠铁', meat: '欠肉', stock: '满库', limit: '已有器械', cooldown: '冷却中' }[block]
+          : entry.reserved ? `${index ? '已暂停' : '制作中'} · ${Math.ceil(entry.workLeft)} 秒` : '待开工';
+        slot.title = `排期第 ${index + 1} 项 · ${info}`;
+        button.title = `${description} · ${slot.title}`;
+        amount.textContent = `×${count}`;
+        amount.setAttribute('aria-label', `排队 ${count} 批`);
+        amount.toggleAttribute('data-waiting', Boolean(block));
+        if (block) stock.textContent += ` · ${info}`;
+      } else {
+        slot.title = '';
+        button.title = description;
+      }
+      const making = Boolean(index === 0 && entry?.reserved);
+      card.toggleAttribute('data-making', making);
+      progress.hidden = !making;
+      if (making) progress.value = order.duration - entry.workLeft;
+      tools.add.disabled = !addable;
+      tools.remove.disabled = !operating || !count;
+      tools.priority.disabled = !operating || index <= 0;
+      tools.cancel.disabled = !operating || !entry?.reserved;
     }
   }
 
@@ -3302,18 +3997,13 @@
       if (soundEnabled && effect.cheered) playSample(captureSounds.cheer, () => {});
       return;
     }
-    if (effect.cue === 'arrow') {
+    if (effect.cue === 'arrow' && (effect.kind === 'crossbow' || battle.units[effect.source].profile.volley)) {
       if (!soundEnabled || audio?.state !== 'running') return;
       const now = audio.currentTime;
-      if (effect.kind === 'crossbow') {
-        tone(now, 'triangle', 680, 205, .12, .045);
-        breath(now + .008, 'highpass', 2650, .12, .054);
-        tone(now + .035, 'sine', 925, 520, .045, .065);
-        return;
-      }
-      const strong = effect.kind === 'skill';
-      tone(now, 'triangle', strong ? 240 : 310, 122, strong ? .16 : .10, .082);
-      breath(now + .014, 'bandpass', strong ? 1370 : 1850, strong ? .13 : .08, strong ? .23 : .14);
+      const heavy = effect.shape.pierceScale;
+      tone(now, 'triangle', heavy ? 440 : 680, heavy ? 102 : 205, .12, heavy ? .10 : .045);
+      breath(now + .008, 'highpass', heavy ? 1470 : 2650, .12, heavy ? .13 : .054);
+      tone(now + .035, 'sine', 925, 520, .045, .065);
       return;
     }
     if (effect.cue === 'banner' || effect.cue === 'sword-wave') {
@@ -3402,11 +4092,16 @@
     }
     if (effect.shape.type === 'arrow' || effect.shape.type === 'sword_wave') {
       if (blocked) playSwordAndShieldSound(shieldSounds, 'block');
-      if (solidHit && soundEnabled && audio?.state === 'running') {
-        const now = audio.currentTime;
+      if (solidHit && soundEnabled) {
         const sword = effect.shape.type === 'sword_wave';
-        tone(now, sword ? 'triangle' : 'sine', sword ? 465 : 156, 62, .16, .11);
-        breath(now, sword ? 'bandpass' : 'lowpass', sword ? 1650 : 780, .09, .10);
+        const fallback = error => {
+          if (error?.name === 'AbortError' || !soundEnabled || audio?.state !== 'running') return;
+          const now = audio.currentTime;
+          tone(now, sword ? 'triangle' : 'sine', sword ? 465 : 156, 62, .16, .11);
+          breath(now, sword ? 'bandpass' : 'lowpass', sword ? 1650 : 780, .09, .10);
+        };
+        if (sword || effect.kind === 'crossbow') fallback();
+        else playSample(arrowSounds.hit, fallback);
       }
       return;
     }
@@ -3451,7 +4146,7 @@
         breath(now, 'lowpass', finishing ? 580 : 820, .065, .12);
         const launched = finishing ? effect.contacts.filter(contact => {
           const target = battle.units[contact.target];
-          return !contact.guarded && !target.dummy && !target.structure;
+          return !contact.guarded && target && !target.dummy && !target.structure;
         }) : [];
         if (launched.length) {
           const match = battle;
@@ -3476,7 +4171,7 @@
       if (effect.type === 'cue' && effect.id > lastCue) {
         lastCue = effect.id;
         if (effect.cue === 'capture-supply') {
-          if (spectatorMode) continue;
+          if (spectatorMode || localSide() !== 'ally') continue;
           grainArrival?.cancel();
           grainArrival = byId('frontier-ally-grain').animate([
             { color: '#fff0b5', transform: reducedMotion ? 'none' : 'translateY(-3px) scale(1.16)' },
@@ -3506,11 +4201,11 @@
       const heavy = shield || effect.attackStage === 3;
       const mountedSpear = commander && effect.mounted;
       const pause = sweep ? .090 : wave ? .018 : aerial ? .066 : mountedSpear ? [.034, .047, .078][effect.attackStage - 1]
-        : commander ? [.033, .047, .057, .074, .090][effect.attackStage - 1]
+        : commander ? [.033, .047, .036, .074, .058][effect.attackStage - 1]
         : skill ? (shield ? .080 : .061) : heavy ? .047 : .031;
       const force = sweep ? (solid ? 12 : contact ? 7 : 3.4) : wave ? (solid ? 4.8 : 2)
         : !solid ? (slam ? 3.2 : 2) : aerial ? 7.2 : mountedSpear ? [4, 5.1, 8.7][effect.attackStage - 1]
-        : commander ? [4, 4.8, 6, 8, 10][effect.attackStage - 1]
+        : commander ? [1.8, 2.2, 2.8, 4.8, 4.2][effect.attackStage - 1]
         : skill ? (shield ? 9.5 : 7.5) : heavy ? 6 : 4.5;
       hitPause = Math.max(hitPause, solid ? pause : contact ? .023 : 0);
       if (!reducedMotion && force >= shake * (shakeTime / SHAKE_DURATION)) {
@@ -3572,6 +4267,7 @@
   }
 
   function beginBattle(aiDuel = false) {
+    if (lan) return;
     if (!rules.begin(battle, { aiDuel }) || !frontierMode) return;
     if (cavalryTest && cavalryFollow === null) followNextRider();
     if (!soundEnabled) return;
@@ -3582,6 +4278,10 @@
   }
 
   function restart(startNow) {
+    if (lan) {
+      if (startNow) lan.rematch();
+      return;
+    }
     const aiDuel = battle.aiDuel;
     clearControls();
     launchedSpears.clear();
@@ -3590,6 +4290,7 @@
     grainArrival = null;
     setOverview(false);
     cavalryFollow = null;
+    selectedSquad.clear();
     battle = createBattle();
     cameraX = 0;
     cameraY = 0;
@@ -3606,7 +4307,7 @@
     syncHUD();
   }
 
-  function setOverview(open) {
+  function setOverview(open, keepStance = false) {
     if (!frontierMode || showOverview === open) return;
     showOverview = open;
     const shell = document.querySelector('.skirmish-shell');
@@ -3614,15 +4315,52 @@
     else delete shell.dataset.overview;
     frontierMapToggle.setAttribute('aria-pressed', String(open));
     canvas.style.cursor = '';
-    clearControls();
+    if (keepStance) clearSceneInputs();
+    else clearControls();
     syncHUD();
+  }
+
+  function strategistView() {
+    return frontierMode && !spectatorMode && rules.player(battle)?.special === 'strategist';
+  }
+
+  function centerStrategist() {
+    const unit = rules.player(battle);
+    positionSpectatorCamera(unit.x - WIDTH / 2, unit.y - cameraHeight / 2);
+  }
+
+  function switchFrontierControl() {
+    if (lan) {
+      lan.action('switch-role');
+      return;
+    }
+    if (!rules.switchFrontierControl(battle, localSide())) return;
+    syncRoleChange();
+  }
+
+  function syncRoleChange() {
+    setOverview(false, true);
+    clearSceneInputs();
+    if (strategistView()) centerStrategist();
+    else updateCamera(0, true);
+    syncHUD();
+  }
+
+  function sendAction(kind) {
+    const direction = inputDirection();
+    if (lan) lan.action(kind, direction);
+    else if (kind === 'mount') rules.toggleMount(battle);
+    else if (kind === 'medicine') rules.bandage(battle);
+    else if (kind === 'recruit') rules.requestRecruits(battle);
+    else if (kind === 'horse-revive') rules.callWarhorse(battle);
+    else rules.act(battle, kind, direction);
   }
 
   const controlKeys = new Set([...movementKeys, 'Space', 'KeyJ', 'KeyK', 'KeyL', 'ShiftLeft', 'Digit1', 'Digit2', 'Numpad1', 'Numpad2']);
   document.addEventListener('keydown', event => {
     if (modeMenu.open || event.target.closest?.('.game-menu')) return;
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    if (event.target.closest?.('select, input, textarea, [contenteditable]')) return;
+    if (event.target.closest?.('select, input, textarea, [contenteditable], #lan-room, #lan-leave')) return;
     if (drillMode) {
       if (movementKeys.includes(event.code)) {
         event.preventDefault();
@@ -3643,6 +4381,30 @@
       if (!event.repeat) setOverview(!showOverview);
       return;
     }
+    if (frontierMode && !spectatorMode && battle.phase === 'fighting' && event.code === 'Tab' &&
+        !frontierSwitch.disabled && !event.shiftKey) {
+      if (!event.repeat) switchFrontierControl();
+      event.preventDefault();
+      return;
+    }
+    if (strategistView() && event.code === 'Space' && battle.phase === 'fighting') {
+      event.preventDefault();
+      if (!event.repeat) {
+        setOverview(false, true);
+        centerStrategist();
+      }
+      return;
+    }
+    if (!showOverview && strategistView() && fieldOrderKeys[event.code]) {
+      event.preventDefault();
+      if (!event.repeat) sendFieldOrder(fieldOrderKeys[event.code]);
+      return;
+    }
+    if (!showOverview && strategistView() && !event.shiftKey && /^(Digit|Numpad)[1-3]$/.test(event.code)) {
+      event.preventDefault();
+      if (!event.repeat) sendBattleStance(stanceKeys[Number(event.code.at(-1)) - 1]);
+      return;
+    }
     if (cavalryTest && event.code === 'KeyQ') {
       event.preventDefault();
       if (!event.repeat) {
@@ -3653,18 +4415,25 @@
     }
     if (frontierMode && !spectatorMode && event.code === 'KeyR') {
       event.preventDefault();
-      if (!event.repeat && !showOverview) rules.reinforce(battle);
+      if (!event.repeat && !showOverview) sendAction('recruit');
       return;
     }
     if (frontierMode && !spectatorMode && event.code === 'KeyE') {
       event.preventDefault();
-      if (!event.repeat && !showOverview) rules.toggleMount(battle);
+      if (!event.repeat && !showOverview) sendAction('mount');
       return;
     }
     if (frontierMode && !spectatorMode && event.code === 'KeyH') {
       event.preventDefault();
-      if (!event.repeat && !showOverview) rules.bandage(battle);
+      if (!event.repeat && !showOverview) sendAction('medicine');
       return;
+    }
+    if (frontierMode && !spectatorMode && !showOverview) {
+      if (event.code === 'KeyB') {
+        event.preventDefault();
+        if (!event.repeat) frontierEconomy.open = !frontierEconomy.open;
+        return;
+      }
     }
     if (showOverview || !controlKeys.has(event.code)) return;
     if (spectatorMode && event.code !== 'Space') {
@@ -3675,43 +4444,59 @@
       }
       return;
     }
+    if (strategistView() && battle.phase === 'fighting') {
+      if (movementKeys.includes(event.code)) {
+        event.preventDefault();
+        keys.add(event.code);
+      }
+      return;
+    }
     if (battle.aiDuel && (battle.phase === 'fighting' || event.code !== 'Space')) return;
+    const profile = rules.player(battle)?.profile;
     if (event.code === 'KeyL') {
-      const profile = rules.player(battle)?.profile;
-      if ((!profile?.flourish && !profile?.crossbow) || (event.repeat && !keys.has('KeyL'))) return;
+      if ((!profile?.flourish && !profile?.crossbow && !profile?.volley) || (event.repeat && !keys.has('KeyL'))) return;
     }
     if (event.code === 'Space' && ['skirmish-start', 'skirmish-ai-start', 'skirmish-retry', 'skirmish-banner', 'frontier-spectator-speed'].includes(event.target.id)) return;
-    if (event.code === 'Space' && battle.phase === 'fighting' && !rules.player(battle)?.profile.airAttack && !rules.isMounted(battle) &&
-        event.target.closest?.('button, a')) return;
+    if (event.code === 'Space' && battle.phase === 'fighting' && !profile?.airAttack && !profile?.volley &&
+        !rules.isMounted(battle) && event.target.closest?.('button, a')) return;
     event.preventDefault();
     keys.add(event.code);
     if (event.repeat) return;
     prepareAudio();
     if (event.code === 'Space') {
       if (battle.phase === 'ready') beginBattle();
-      else if (battle.phase === 'fighting') rules.act(battle, 'jump', inputDirection());
+      else if (battle.phase === 'fighting') sendAction('jump');
       else if (!result.hidden) restart(true);
-    } else if (event.code === 'KeyJ') rules.act(battle, 'attack', inputDirection());
-    else if (event.code === 'KeyK') rules.act(battle, 'skill', inputDirection());
-    else if (event.code === 'KeyL') rules.setFlourish(battle, true);
-    else if (event.code === 'ShiftLeft') rules.act(battle, 'dash', inputDirection());
-    else if (event.code === 'KeyA' || event.code === 'ArrowLeft') rules.turn(battle, -1);
-    else if (event.code === 'KeyD' || event.code === 'ArrowRight') rules.turn(battle, 1);
+    } else if (event.code === 'KeyJ') sendAction('attack');
+    else if (event.code === 'KeyK') sendAction('skill');
+    else if (event.code === 'KeyL') {
+      if (profile?.volley) sendAction('volley');
+      else if (!lan) rules.setFlourish(battle, true);
+    }
+    else if (event.code === 'ShiftLeft') sendAction('dash');
+    else if (!lan && (event.code === 'KeyA' || event.code === 'ArrowLeft')) rules.turn(battle, -1);
+    else if (!lan && (event.code === 'KeyD' || event.code === 'ArrowRight')) rules.turn(battle, 1);
     else if (!frontierMode && /^(Digit|Numpad)[12]$/.test(event.code)) rules.select(battle, Number(event.code.at(-1)) - 1);
   });
   document.addEventListener('keyup', event => {
     const held = keys.delete(event.code);
     if (held && event.code === 'KeyL' && bannerPointer === null) {
       if (rules.player(battle)?.profile.crossbow) flourishReleased = true;
-      else rules.setFlourish(battle, false);
+      else if (!lan) rules.setFlourish(battle, false);
     }
   });
-  function clearControls() {
+  function clearSceneInputs() {
     keys.clear();
     bannerPointer = null;
     flourishReleased = false;
     stopSpectatorDrag();
-    rules.clearInput(battle);
+    selectionDrag = null;
+  }
+
+  function clearControls() {
+    clearSceneInputs();
+    if (lan) lan.clear();
+    else rules.clearInput(battle);
   }
   window.addEventListener('blur', clearControls);
   modeMenu.addEventListener('toggle', () => {
@@ -3744,10 +4529,33 @@
     cavalrySlowButton.setAttribute('aria-pressed', String(playbackRate < 1));
     cavalrySlowButton.firstElementChild.textContent = `速度 ${playbackRate}×`;
   });
-  frontierRecruit.addEventListener('click', () => rules.reinforce(battle));
-  medicineButton.addEventListener('click', () => rules.bandage(battle));
+  frontierSwitch.addEventListener('click', switchFrontierControl);
+  for (const button of fieldOrderButtons) {
+    button.addEventListener('click', () => sendFieldOrder(button.dataset.fieldOrder));
+  }
+  for (const button of stanceButtons) button.addEventListener('click', () => sendBattleStance(button.dataset.stance));
+  horseRevive.addEventListener('click', () => sendAction('horse-revive'));
+  frontierRecruit.addEventListener('click', () => sendAction('recruit'));
+  function issueEconomyOrder(order, change = 'add') {
+    if (showOverview || spectatorMode || !battle.frontier?.wildDens.length) return;
+    if (lan) {
+      lan.economy(order, change);
+      return;
+    }
+    rules.requestEconomy(battle, order, change);
+    syncEconomyHUD();
+  }
+  for (const { button, key, order } of economyButtons) {
+    button.addEventListener('click', () => issueEconomyOrder(key));
+    if (order) button.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      issueEconomyOrder(key, 'remove');
+    });
+  }
+  medicineButton.addEventListener('click', () => sendAction('medicine'));
   bannerButton.addEventListener('pointerdown', event => {
-    if (!event.isPrimary || event.button !== 0 || bannerButton.disabled || bannerPointer !== null) return;
+    if (!event.isPrimary || event.button !== 0 || bannerButton.disabled || bannerPointer !== null ||
+        rules.player(battle)?.profile.volley) return;
     prepareAudio();
     bannerPointer = event.pointerId;
     bannerButton.setPointerCapture(event.pointerId);
@@ -3763,9 +4571,11 @@
     });
   }
   bannerButton.addEventListener('click', event => {
-    if (event.detail !== 0 || bannerButton.disabled) return;
+    if (bannerButton.disabled) return;
+    const volley = rules.player(battle)?.profile.volley;
+    if (!volley && event.detail !== 0) return;
     prepareAudio();
-    rules.act(battle, 'banner');
+    sendAction(volley ? 'volley' : 'banner');
   });
   soundToggle.addEventListener('click', () => {
     soundEnabled = !soundEnabled;
@@ -3777,7 +4587,7 @@
   for (const [kind, button] of Object.entries(buttons)) {
     button.addEventListener('click', () => {
       prepareAudio();
-      rules.act(battle, kind, inputDirection());
+      sendAction(kind);
     });
   }
 
@@ -3835,17 +4645,18 @@
 
   function setupFrontier() {
     if (!frontierMode) return;
-    const mode = cavalryTest ? '雁回关 · 骑兵测试' : spectatorMode ? '四军争关 · 观察者' : '四军争关';
+    const mode = lan ? '四军争关 · 局域网' : cavalryTest ? '雁回关 · 骑兵测试' : spectatorMode ? '四军争关 · 观察者' : '四军争关';
     gameShell.dataset.frontier = '';
     gameShell.setAttribute('aria-label', `乱世先锋 ${mode}`);
     document.title = `乱世先锋：${mode}`;
     byId('skirmish-armies').hidden = true;
     byId('frontier-armies').hidden = false;
     frontierTools.hidden = false;
+    frontierEconomy.hidden = spectatorMode;
     frontierRecruit.setAttribute('aria-label', '每名士兵花费 4 军粮，每批最多 3 人');
     byId('skirmish-mode').textContent = mode;
     byId('skirmish-title').textContent = battle.arena.name;
-    byId('skirmish-description').textContent = '四军各有主将和两名骑兵。选将后出关夺旗，西南营寨门外可按 E 上马。';
+    byId('skirmish-description').textContent = lan ? '两人各领一军，其余两军由 AI 指挥。' : '带主将出关夺旗，或在军师幕府调兵、锻造兵装与备餐。按 Tab 切换操控。';
     byId('skirmish-start').firstChild.textContent = '出关迎战 ';
     byId('skirmish-retry').firstChild.textContent = '再战雁回关 ';
     arenaChoice.closest('label').hidden = true;
@@ -3853,20 +4664,22 @@
     canvas.setAttribute('aria-label', `四军争关，${COMMANDER_CONTROLS}，E 上下马，H 使用伤药，M 全图，R 征兵`);
     const modeLink = byId('frontier-mode-link');
     modeLink.hidden = false;
-    if (!spectatorMode) return;
-    gameShell.dataset.spectator = '';
-    modeLink.hidden = cavalryTest;
-    modeLink.textContent = '选择出战主将';
-    modeLink.href = './skirmish.html?level=frontier';
-    frontierRecruit.hidden = true;
-    spectatorSpeedButton.hidden = cavalryTest;
-    selected.textContent = '观察者';
-    byId('skirmish-move-label').textContent = '快速移动镜头';
-    byId('frontier-spectator-hint').hidden = false;
-    byId('skirmish-description').textContent = '四军自动交战，每军配两名骑兵。按住鼠标左键拖动战场，或点击地图跳转。';
-    byId('skirmish-start').firstChild.textContent = '开始观战 ';
-    byId('skirmish-retry').firstChild.textContent = '再观一局 ';
-    canvas.setAttribute('aria-label', '四军争关观察者，鼠标左键拖动战场，WASD 或方向键快速移动镜头，点击小地图跳转，M 打开全图');
+    frontierSwitch.hidden = spectatorMode;
+    if (spectatorMode) {
+      gameShell.dataset.spectator = '';
+      modeLink.hidden = cavalryTest;
+      modeLink.textContent = '选择出战主将';
+      modeLink.href = './skirmish.html?level=frontier';
+      frontierRecruit.hidden = true;
+      spectatorSpeedButton.hidden = cavalryTest;
+      selected.textContent = '观察者';
+      byId('skirmish-move-label').textContent = '快速移动镜头';
+      byId('frontier-spectator-hint').hidden = false;
+      byId('skirmish-description').textContent = '四军自动交战，每军配两名骑兵。按住鼠标左键拖动战场，或点击地图跳转。';
+      byId('skirmish-start').firstChild.textContent = '开始观战 ';
+      byId('skirmish-retry').firstChild.textContent = '再观一局 ';
+      canvas.setAttribute('aria-label', '四军争关观察者，鼠标左键拖动战场，WASD 或方向键快速移动镜头，点击小地图跳转，M 打开全图');
+    }
     if (cavalryTest) {
       for (const side of ['third', 'fourth']) byId(`frontier-${side}`).closest('.frontier-faction').hidden = true;
       cavalryFollowButton.hidden = cavalrySlowButton.hidden = false;
@@ -3875,26 +4688,45 @@
       canvas.setAttribute('aria-label', '雁回关骑兵测试，Q 切换跟随骑兵，拖动战场或 WASD 自由观察，M 打开全图');
     }
 
+    setupFrontierPointers();
+  }
+
+  function setupFrontierPointers() {
     let pressedMap = false;
+    let panned = false;
+    canvas.addEventListener('contextmenu', event => {
+      if (strategistView()) event.preventDefault();
+    });
     canvas.addEventListener('pointerdown', event => {
-      if (!event.isPrimary || event.button !== 0) return;
+      if (!event.isPrimary) return;
+      if (event.button === 2 && strategistView()) {
+        event.preventDefault();
+        const start = canvasPoint(event);
+        selectionDrag = { pointerId: event.pointerId, start, end: start, map: Boolean(frontierMapPoint(event)) };
+      }
+      if (event.button !== 0) return;
       pressedMap = Boolean(frontierMapPoint(event));
-      if (pressedMap || showOverview || event.pointerType !== 'mouse') return;
+      panned = false;
+      if (pressedMap || showOverview || event.pointerType !== 'mouse' || !(spectatorMode || strategistView())) return;
       if (cavalryTest) cavalryFollow = null;
       event.preventDefault();
-      cameraDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+      cameraDrag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, start: canvasPoint(event) };
       canvas.style.cursor = 'grabbing';
     });
     canvas.addEventListener('pointermove', event => {
       if (!cameraDrag) canvas.style.cursor = frontierMapPoint(event) ? 'pointer' : '';
     });
     document.addEventListener('pointermove', event => {
+      if (selectionDrag?.pointerId === event.pointerId && (event.buttons & 2)) selectionDrag.end = canvasPoint(event);
       if (cameraDrag?.pointerId !== event.pointerId) return;
       if (!(event.buttons & 1)) {
         stopSpectatorDrag();
         return;
       }
       const { clientX, clientY } = event;
+      const point = canvasPoint(event);
+      if (!panned && Math.hypot(point.x - cameraDrag.start.x, point.y - cameraDrag.start.y) < 5) return;
+      panned = true;
       positionSpectatorCamera(cameraX - (clientX - cameraDrag.x) / sx, cameraY - (clientY - cameraDrag.y) / sy);
       cameraDrag.x = clientX;
       cameraDrag.y = clientY;
@@ -3902,20 +4734,148 @@
     for (const type of ['pointerup', 'pointercancel']) {
       document.addEventListener(type, event => {
         if (cameraDrag?.pointerId === event.pointerId) stopSpectatorDrag();
+        if (selectionDrag?.pointerId !== event.pointerId || (type === 'pointerup' && event.button !== 2)) return;
+        const drag = selectionDrag;
+        selectionDrag = null;
+        if (type === 'pointerup' && strategistView()) finishSelection(event, drag);
       });
     }
     canvas.addEventListener('pointerleave', () => {
       if (!cameraDrag) canvas.style.cursor = '';
     });
     canvas.addEventListener('click', event => {
-      if (!pressedMap) return;
-      pressedMap = false;
-      const point = frontierMapPoint(event);
-      if (!point) return;
-      if (cavalryTest) cavalryFollow = null;
-      positionSpectatorCamera(point.x - WIDTH / 2, point.y - cameraHeight / 2);
-      if (showOverview) setOverview(false);
+      if (pressedMap) {
+        pressedMap = false;
+        const point = frontierMapPoint(event);
+        if (!point || !(spectatorMode || strategistView())) return;
+        if (cavalryTest) cavalryFollow = null;
+        positionSpectatorCamera(point.x - WIDTH / 2, point.y - cameraHeight / 2);
+        if (showOverview) setOverview(false, strategistView());
+      }
     });
+  }
+
+  function canvasPoint(event) {
+    const bounds = canvas.getBoundingClientRect();
+    return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+  }
+
+  function worldPoint(point) {
+    return { x: cameraX + point.x / sx, y: cameraY + point.y / sy };
+  }
+
+  function selectionIndices() {
+    const side = localSide();
+    for (const unit of selectedSquad) {
+      if (!rules.orderable(unit, side) || battle.units[unit.index] !== unit) selectedSquad.delete(unit);
+    }
+    return Array.from(selectedSquad, unit => unit.index);
+  }
+
+  function requireSelection() {
+    const selection = selectionIndices();
+    if (!selection.length) {
+      orderHintUntil = battle.time + 1.6;
+      syncHUD();
+      return null;
+    }
+    orderHintUntil = 0;
+    return selection;
+  }
+
+  function sendFieldOrder(order) {
+    if (!strategistView() || battle.phase !== 'fighting' || showOverview) return;
+    const selection = requireSelection();
+    if (!selection) return;
+    if (lan) lan.action('unit-order', { order, selection });
+    else rules.issueFieldOrder(battle, order, selection, localSide());
+    syncHUD();
+  }
+
+  function sendBattleStance(stance) {
+    if (!strategistView() || battle.phase !== 'fighting' || showOverview) return;
+    const selection = selectionIndices();
+    if (lan) lan.action('battle-stance', { stance, selection });
+    else rules.issueBattleStance(battle, stance, selection, localSide());
+    syncHUD();
+  }
+
+  function selectionBounds({ start, end }) {
+    return { x: Math.min(start.x, end.x), y: Math.min(start.y, end.y),
+      width: Math.abs(start.x - end.x), height: Math.abs(start.y - end.y) };
+  }
+
+  function finishSelection(event, drag) {
+    const end = canvasPoint(event);
+    const side = localSide();
+    const units = battle.units.filter(unit => rules.orderable(unit, side));
+    const screen = unit => ({ x: (unit.x - cameraX) * sx, y: (unit.y - cameraY) * sy });
+    const box = selectionBounds({ start: drag.start, end });
+    if (box.width > 6 || box.height > 6) {
+      if (drag.map || showOverview) return;
+      selectedSquad.clear();
+      for (const unit of units) {
+        const point = screen(unit);
+        if (point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height) selectedSquad.add(unit);
+        if (selectedSquad.size >= rules.MAX_SELECTION) break;
+      }
+      orderHintUntil = 0;
+      syncHUD();
+      return;
+    }
+    const map = drag.map && frontierMapPoint(event);
+    if (drag.map && !map) return;
+    let target;
+    if (!map && !showOverview) {
+      const pick = candidates => {
+        let nearest;
+        let best = 24;
+        for (const unit of candidates) {
+          const point = screen(unit);
+          const tall = unit.profile.role === 'commander' ? 97 : unit.special ? 74 : 58;
+          const altitude = Math.max(point.y - end.y - tall * spriteScale, end.y - point.y, 0);
+          const proximity = Math.hypot(end.x - point.x, altitude);
+          if (proximity < best) {
+            nearest = unit;
+            best = proximity;
+          }
+        }
+        return nearest;
+      };
+      const nearest = pick(units);
+      if (nearest) {
+        selectedSquad.clear();
+        selectedSquad.add(nearest);
+        orderHintUntil = 0;
+        syncHUD();
+        return;
+      }
+      const point = worldPoint(end);
+      target = pick(battle.units.filter(unit => unit.hp > 0 && unit.side !== side && !unit.structure && !unit.neutral &&
+        unit.special !== 'strategist')) ?? frontier.aimedFortification(battle, side, point);
+      target ??= battle.frontier.collisionGates.find(gate => {
+        const building = gate.building ?? gate.headquarters;
+        const foot = gate.y + gateFoot(gate);
+        return gate.hp > 0 && gate.side !== side && Math.abs(point.x - gate.x) < (building?.width ?? 180) * .40 &&
+          point.y < foot && point.y > foot - (building ? campGateFrames[building.theme].height : 240);
+      });
+      if (!target) {
+        const panel = battle.arena.buildings.findLast(item => {
+          if (item.side === side || !item.wallId || !(battle.frontier.walls[item.wallId]?.hp > 0)) return false;
+          const { x, y, width, height } = campModuleBounds(item);
+          return point.x >= x && point.x <= x + width && point.y >= y && point.y <= y + height;
+        });
+        const wall = battle.frontier.walls[panel?.wallId];
+        if (wall?.hp > 0) target = wall;
+      }
+    }
+    if (!map && showOverview) return;
+    const selection = requireSelection();
+    if (!selection) return;
+    const destination = target ? { targetIndex: target.index } : map || worldPoint(end);
+    if (lan) lan.action('issue-movement', { selection, ...destination });
+    else rules.issueMovement(battle, selection, destination, side);
+    syncHUD();
   }
 
   function syncArena() {
@@ -3973,8 +4933,9 @@
       return;
     }
     if (!frontierMode) return;
-    if (spectatorMode) {
-      if (immediate) {
+    if (spectatorMode || strategistView()) {
+      if (immediate && strategistView()) centerStrategist();
+      else if (immediate) {
         const [pass] = battle.frontier.points;
         positionSpectatorCamera(pass.x - WIDTH / 2, pass.y - cameraHeight / 2 + (cavalryTest ? 160 : 0));
       } else if (cavalryFollow !== null) {
@@ -3993,9 +4954,9 @@
       return;
     }
     const fighter = rules.player(battle);
-    let { x, y } = fighter;
-    if (fighter.hp <= 0) {
-      const home = battle.units[battle.frontier.armies.ally.gate];
+    const home = battle.units[battle.frontier.armies[localSide()].gate];
+    let { x, y } = fighter ?? home;
+    if (!fighter?.hp) {
       const survivors = home.hp > 0 ? [home] : battle.units.filter(unit => unit.hp > 0);
       if (survivors.length) {
         x = survivors.reduce((sum, unit) => sum + unit.x, 0) / survivors.length;
@@ -4012,7 +4973,24 @@
   function frame(now) {
     const dt = Math.min(.05, Math.max(0, (now - previousTime) / 1000));
     previousTime = now;
-    if (showOverview) {
+    const nextRound = lan?.round() ?? '';
+    const resetCamera = nextRound !== renderedRound;
+    if (resetCamera) {
+      renderedRound = nextRound;
+      selectedSquad.clear();
+      orderHintUntil = 0;
+      lan.resetView();
+      battle = createBattle();
+      keys.clear();
+      bannerPointer = null;
+      flourishReleased = false;
+      setOverview(false);
+      lastHUD = '';
+      lastCue = lastImpact = finishTime = hitPause = shakeTime = 0;
+      launchedSpears.clear();
+      lan.applySnapshot(battle, dt);
+    }
+    if (showOverview && !lan) {
       drawFrame(now);
       requestAnimationFrame(frame);
       return;
@@ -4031,7 +5009,14 @@
     const ridingPositions = riders.map(unit => ({ unit, x: unit.x, y: unit.y }));
     const simulationTime = (dt - frozen) * playbackRate;
     let advancedTime = 0;
-    if (playing && simulationTime > 0) {
+    if (lan) {
+      const wasStrategist = strategistView();
+      lan.applySnapshot(battle, dt);
+      if (wasStrategist !== strategistView()) syncRoleChange();
+      if (lan.input(strategistView() ? { x: 0, y: 0, attack: false, flourish: false } : inputDirection(),
+        flourishReleased, now)) flourishReleased = false;
+      advancedTime = playing ? dt : 0;
+    } else if (playing && simulationTime > 0) {
       const input = { ...inputDirection(), flourishReleased };
       flourishReleased = false;
       // Keep fast playback within the rules engine's per-step time limit.
@@ -4078,13 +5063,14 @@
         const vanguard = unit.profile.commanderKey === 'vanguard';
         const distance = !unit.moving ? 0 : vanguard && unit.action ? Math.abs(dy) : Math.hypot(dx, dy);
         const retreating = (unit.flourish || unit.crossbow) && dx * unit.facing < 0;
-        const stride = vanguard ? vanguardRig().strideLength : tacticianRig?.strideLength ?? 108;
+        const stride = unit.profile.volley ? bowCommanderSprite.strideLength
+          : vanguard ? vanguardRig().strideLength : tacticianRig?.strideLength ?? 108;
         unit.phase = (unit.phase || 0) + 2 * Math.PI * (retreating ? -distance : distance) / (stride * spriteScale * COMMANDER_SCALE);
         const gait = distance > .001 ? (unit.action || unit.medicine?.bandageLeft > 0 ? .36 : unit.flourish || unit.crossbow ? .62 : 1) : 0;
         unit.gait = (unit.gait || 0) + (gait - (unit.gait || 0)) * Math.min(1, dt * 14);
       }
     }
-    updateCamera(dt);
+    updateCamera(dt, resetCamera);
     if (playing && battle.phase !== 'fighting') clearControls();
     consumeFeedback(controlledAtImpact);
     if (drillMode) playDrillHoofbeats();
@@ -4106,6 +5092,7 @@
     draw();
   }
 
+  if (lan) byId('lan-room').addEventListener('click', prepareAudio);
   setupTraining();
   setupFrontier();
   syncLoadout();

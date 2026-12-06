@@ -1,0 +1,477 @@
+{
+  "pixelsPerUnit": 2.4,
+  "gutter": 24,
+  "groups": {
+    "wild": {
+      "stem": "frontier-wild-zones",
+      "ext": "png",
+      "dye": false
+    },
+    "beasts": {
+      "stem": "frontier-beasts",
+      "ext": "webp",
+      "dye": false
+    },
+    "facilities": {
+      "stem": "frontier-facilities-atlas",
+      "ext": "png",
+      "dye": true
+    },
+    "helpers": {
+      "stem": "frontier-helpers",
+      "ext": "webp",
+      "dye": true
+    },
+    "siege": {
+      "stem": "frontier-siege",
+      "ext": "webp",
+      "dye": true
+    },
+    "hud": {
+      "stem": "frontier-hud-icons",
+      "ext": "png",
+      "dye": false
+    }
+  },
+  "actors": {
+    "wolf": {
+      "height": 69,
+      "base": "wolf_idle"
+    },
+    "bear": {
+      "height": 102,
+      "base": "bear_idle"
+    },
+    "boar": {
+      "height": 74,
+      "base": "boar_idle"
+    },
+    "tiger": {
+      "height": 87,
+      "base": "tiger_idle"
+    },
+    "hunter": {
+      "height": 112,
+      "base": "hunter_idle"
+    },
+    "chef": {
+      "height": 106,
+      "base": "chef_idle"
+    },
+    "ram": {
+      "height": 132,
+      "base": "ram_move"
+    },
+    "catapult": {
+      "height": 155,
+      "base": "catapult_move"
+    }
+  },
+  "sequences": {
+    "wolf_idle": {
+      "actor": "wolf",
+      "group": "beasts",
+      "source": "wolf_idle",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 9,
+      "loop": true,
+      "contact": "sole"
+    },
+    "wolf_run": {
+      "actor": "wolf",
+      "group": "beasts",
+      "source": "wolf_run",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 15,
+      "loop": true,
+      "contact": "sole"
+    },
+    "wolf_attack": {
+      "actor": "wolf",
+      "group": "beasts",
+      "source": "wolf_attack",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 7,
+      "fps": 16,
+      "loop": false,
+      "contact": "sole"
+    },
+    "bear_idle": {
+      "actor": "bear",
+      "group": "beasts",
+      "source": "bear_idle",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 8,
+      "loop": true,
+      "contact": "sole"
+    },
+    "bear_walk": {
+      "actor": "bear",
+      "group": "beasts",
+      "source": "bear_walk",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 12,
+      "loop": true,
+      "contact": "sole"
+    },
+    "bear_attack": {
+      "actor": "bear",
+      "group": "beasts",
+      "source": "bear_attack",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 14,
+      "loop": false,
+      "contact": "sole"
+    },
+    "boar_idle": {
+      "actor": "boar",
+      "group": "beasts",
+      "source": "boar_idle",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 9,
+      "loop": true,
+      "contact": "sole"
+    },
+    "boar_charge": {
+      "actor": "boar",
+      "group": "beasts",
+      "source": "boar_charge",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 15,
+      "loop": true,
+      "contact": "sole"
+    },
+    "boar_attack": {
+      "actor": "boar",
+      "group": "beasts",
+      "source": "boar_attack",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 15,
+      "loop": false,
+      "contact": "sole"
+    },
+    "tiger_idle": {
+      "actor": "tiger",
+      "group": "beasts",
+      "source": "tiger_idle",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 9,
+      "loop": true,
+      "contact": "sole"
+    },
+    "tiger_run": {
+      "actor": "tiger",
+      "group": "beasts",
+      "source": "tiger_run",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 16,
+      "loop": true,
+      "contact": "sole"
+    },
+    "tiger_attack": {
+      "actor": "tiger",
+      "group": "beasts",
+      "source": "tiger_attack",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 17,
+      "loop": false,
+      "contact": "sole"
+    },
+    "hunter_idle": {
+      "actor": "hunter",
+      "group": "helpers",
+      "source": "hunter_idle",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 9,
+      "loop": true,
+      "contact": "sole"
+    },
+    "hunter_walk": {
+      "actor": "hunter",
+      "group": "helpers",
+      "source": "hunter_walk",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 13,
+      "loop": true,
+      "contact": "sole"
+    },
+    "hunter_hunt": {
+      "actor": "hunter",
+      "group": "helpers",
+      "source": "hunter_hunt",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 15,
+      "loop": false,
+      "contact": "sole"
+    },
+    "chef_idle": {
+      "actor": "chef",
+      "group": "helpers",
+      "source": "chef_idle",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 9,
+      "loop": true,
+      "contact": "sole"
+    },
+    "chef_walk": {
+      "actor": "chef",
+      "group": "helpers",
+      "source": "chef_walk",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 13,
+      "loop": true,
+      "contact": "sole"
+    },
+    "chef_cook": {
+      "actor": "chef",
+      "group": "helpers",
+      "source": "chef_cook",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 15,
+      "loop": false,
+      "contact": "sole",
+      "detached": true
+    },
+    "ram_move": {
+      "actor": "ram",
+      "group": "siege",
+      "source": "ram_move",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 12,
+      "loop": true,
+      "contact": "wheel"
+    },
+    "ram_attack": {
+      "actor": "ram",
+      "group": "siege",
+      "source": "ram_attack",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 15,
+      "loop": false,
+      "contact": "wheel"
+    },
+    "catapult_move": {
+      "actor": "catapult",
+      "group": "siege",
+      "source": "catapult_move",
+      "grid": [
+        3,
+        2
+      ],
+      "count": 6,
+      "fps": 12,
+      "loop": true,
+      "contact": "wheel"
+    },
+    "catapult_fire": {
+      "actor": "catapult",
+      "group": "siege",
+      "source": "catapult_fire",
+      "grid": [
+        4,
+        2
+      ],
+      "count": 8,
+      "fps": 15,
+      "loop": false,
+      "contact": "wheel"
+    }
+  },
+  "plates": {
+    "wild": {
+      "group": "wild",
+      "grid": [
+        2,
+        2
+      ],
+      "items": [
+        [
+          "wolf_den",
+          214
+        ],
+        [
+          "bear_den",
+          251
+        ],
+        [
+          "boar_wallow",
+          227
+        ],
+        [
+          "tiger_perch",
+          244
+        ]
+      ]
+    },
+    "facilities": {
+      "group": "facilities",
+      "grid": [
+        2,
+        2
+      ],
+      "items": [
+        [
+          "smithy",
+          246
+        ],
+        [
+          "larder",
+          248
+        ],
+        [
+          "workshop",
+          268
+        ]
+      ]
+    },
+    "hud": {
+      "group": "hud",
+      "grid": [
+        4,
+        2
+      ],
+      "origin": "centre",
+      "detached": true,
+      "items": [
+        [
+          "buff_max_health",
+          34
+        ],
+        [
+          "buff_move_speed",
+          34
+        ],
+        [
+          "buff_regeneration",
+          34
+        ],
+        [
+          "buff_revival",
+          34
+        ],
+        [
+          "coin",
+          32
+        ],
+        [
+          "meat",
+          32
+        ],
+        [
+          "upgrade_attack",
+          34
+        ],
+        [
+          "upgrade_defense",
+          34
+        ]
+      ]
+    },
+    "projectiles": {
+      "group": "hud",
+      "grid": [
+        2,
+        2
+      ],
+      "origin": "centre",
+      "detached": true,
+      "items": [
+        [
+          "siege_stone",
+          52
+        ],
+        [
+          "siege_dust_near",
+          76
+        ],
+        [
+          "siege_dust_mid",
+          95
+        ],
+        [
+          "siege_dust_far",
+          111
+        ]
+      ]
+    }
+  }
+}

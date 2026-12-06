@@ -27,6 +27,7 @@
     enemy: { shade: '#592f30', mid: '#8d4d43', light: '#bf8b72' },
     third: { shade: '#373252', mid: '#6b5c98', light: '#bdb2ed' },
     fourth: { shade: '#573f20', mid: '#ad813d', light: '#f3ca79' },
+    garrison: { shade: '#3f3b36', mid: '#746556', light: '#ded0ac' },
   };
   const { polygon, joint, createRig, bakeBrightness, brightnessPaint } = globalThis.SkirmishRig;
   const { part, segment, leg, bakeRearLeg } = createRig(atlas, parts, { thighLength: 19, shinLength: 17, bootScale: .084 });

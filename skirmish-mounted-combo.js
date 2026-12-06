@@ -94,7 +94,18 @@
     ]),
   });
 
-  const api = { NAME, attacks: Object.freeze(attacks), poseAt, progress, tactician };
+  const vanguardSweep = skill => ({
+    ...skill, name: '纵马横扫', description: '马背重劈，横扫范围为步战的 85%',
+    windup: attacks[2].windup, recovery: attacks[2].recovery, advance: 0,
+    range: skill.range * .85, width: skill.width * .85,
+    wave: { ...skill.wave, range: skill.wave.range * .85, innerRange: skill.wave.innerRange * .85, width: skill.wave.width * .85 },
+  });
+  const tacticianSkill = skill => ({
+    ...skill, name: '马背破阵长虹', description: '驰马挥剑，随后发出贯穿盾阵的剑气',
+    windup: .25, recovery: .26, advance: 0,
+  });
+
+  const api = { NAME, attacks: Object.freeze(attacks), poseAt, progress, tactician, vanguardSweep, tacticianSkill };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.SkirmishMountedCombo = api;
 })();

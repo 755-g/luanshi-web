@@ -40,6 +40,49 @@ async function renderInBrowser() {
     ctx.drawImage(image, 0, 0);
     return ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
   };
+  const strategist = SkirmishFrontierStrategist;
+  const strategistArt = await asset('frontier-strategist.webp');
+  const strategistPixels = pixels(strategistArt);
+  const strategistFrames = strategist.frames;
+  const alphaAt = (x, y) => strategistPixels[(y * strategistArt.naturalWidth + x) * 4 + 3];
+  assert(strategistFrames.length === 24 && strategist.pixelsPerUnit === 2.4 && strategist.gutter === 24, 'Strategist atlas contract');
+  assert(strategist.clips.idle.count === 8 && strategist.clips.walk.count === 12 && strategist.clips.command.count === 4, 'Strategist clips 8/12/4');
+  const strategistHashes = new Set();
+  for (const [index, frame] of strategistFrames.entries()) {
+    const [x, y, w, h] = frame.rect;
+    assert(x - 24 >= 0 && y - 24 >= 0 && x + w + 24 <= strategistArt.naturalWidth &&
+      y + h + 24 <= strategistArt.naturalHeight, 'Strategist cel range ' + index);
+    let top = h;
+    let bottom = 0;
+    let ink = 0;
+    let hash = 2166136261;
+    for (let row = -24; row < h + 24; row++) {
+      for (let col = -24; col < w + 24; col++) {
+        const alpha = alphaAt(x + col, y + row);
+        if (!alpha) continue;
+        assert(col > 0 && col < w - 1 && row > 0 && row < h - 1, 'Transparent strategist crop and gutter ' + index);
+        if (alpha < 130) continue;
+        top = Math.min(top, row);
+        bottom = Math.max(bottom, row);
+        ink++;
+        hash = Math.imul(hash ^ (row * w + col), 16777619);
+      }
+    }
+    assert(ink >= 2800 && !strategistHashes.has(hash), 'Nonempty unique strategist pose ' + index);
+    strategistHashes.add(hash);
+    assert(frame.origin[0] === w / 2 && Math.abs(bottom - frame.origin[1]) <= 3 &&
+      Math.abs(top - frame.crown[1]) <= 4, 'Stable feet and crown ' + index);
+    if (index >= 8 && index < 20) assert(['left', 'right'].includes(frame.support), 'Walk support ' + index);
+  }
+  const strategistActor = { moving: true, stride: 0 };
+  for (const [name, { stride, count, start, rate, duration }] of Object.entries(strategist.clips)) {
+    for (let i = 0; i < count; i++) {
+      Object.assign(strategistActor, { moving: name === 'walk', stride: stride * (i + .25) / count,
+        commandAt: name === 'command' ? 0 : -Infinity });
+      const time = name === 'command' ? duration * (i + .25) / count : rate ? (i + .25) / rate : 1;
+      assert(strategist.selectFrame(strategistActor, time).frame === strategistFrames[start + i], name + ' renders cel ' + i);
+    }
+  }
   const { sheets, cels, pixelsPerUnit, gutter, selectFrame, timelines, jumpFrames, idleRate, bowStride } =
     globalThis.tacticianLayout;
   const expected = {
@@ -100,6 +143,7 @@ async function renderInBrowser() {
         let maskLight = 0;
         let maskMass = 0;
         const idle = name === 'idle';
+        const measureHead = idle || name === 'walk' || (name === 'crossbow' && index >= 2);
         const sample = idle ? new Uint8ClampedArray(w * h * 4) : null;
         let hash = 2166136261;
         const span = cel.origin[1] - cel.crown;
@@ -141,7 +185,7 @@ async function renderInBrowser() {
                 sumX += col - cel.origin[0];
                 torsoArea++;
               }
-              if (idle && row >= cel.crown && row < cel.crown + span * .205 &&
+              if (measureHead && row >= cel.crown && row < cel.crown + span * .205 &&
                   Math.abs(col - cel.origin[0]) < span * .29) {
                 headX += col - cel.origin[0];
                 headArea++;
@@ -166,9 +210,11 @@ async function renderInBrowser() {
           y: artLight / artMass, mLuma: maskLight / maskMass,
           sword: cel.tip && Math.hypot(cel.tip[0] - cel.grip[0], cel.tip[1] - cel.grip[1]) / pixelsPerUnit,
         };
-        if (idle) {
+        if (measureHead) {
           assert(headArea > 100, 'Missing head near origin: ' + id);
           stats[name][index].head = headX / headArea / pixelsPerUnit;
+        }
+        if (idle) {
           stats[name][index].soleY = lowest - cel.origin[1];
           idlePixels[index] = { data: sample, width: w, height: h, origin: cel.origin };
         }
@@ -265,6 +311,18 @@ async function renderInBrowser() {
   limit(idleMotion.headRange, 1.5, 'idle head range (world units)');
   limit(idleMotion.soleRange, 1, 'idle sole range (atlas px)');
   limit(idleMotion.crownRange, 1.00001, 'idle crown range (atlas px)');
+
+  // Check actual painted features against the idle and aimed stances.
+  const bodyCenter = ({ head, torso }) => .65 * head + .35 * torso;
+  for (const [name, start, center] of [
+    ['walk', 0, median(stats.idle.map(bodyCenter))], ['crossbow', 6, bodyCenter(stats.crossbow[2])],
+  ]) {
+    for (let i = start; i < cels[name].length; i++) {
+      const cel = cels[name][i];
+      const offset = (cel.origin[0] - cel.bodyX) / pixelsPerUnit;
+      limit(Math.abs(bodyCenter(stats[name][i]) + offset - center), .55, `${name}.${i} body alignment`);
+    }
+  }
 
   function registeredMad(a, b) {
     const left = -Math.max(a.origin[0], b.origin[0]);
@@ -435,6 +493,35 @@ async function renderInBrowser() {
   assert(selectFrame(walkingBow, false, false, 0).index === selectFrame(recoilBow, false, false, 0).index &&
     selectFrame(recoilBow, false, false, 0).flash, 'A bolt interrupted the walk cycle');
 
+  const fieldRig = SkirmishTactician.create({ lockStepFeet: false });
+  fieldRig.load();
+  await waitFor(() => fieldRig.ready, 'frontier sprite atlases');
+  const fieldCtx = canvas(400, 340).getContext('2d');
+  let blit;
+  fieldCtx.drawImage = (sprite, x, y, width, height) => {
+    blit = { sprite, x, y, width, height, matrix: fieldCtx.getTransform(), smoothing: fieldCtx.imageSmoothingEnabled };
+  };
+  for (const scale of [1.25, 2.5]) {
+    fieldRig.setDisplayScale(scale);
+    for (const { name, index, state } of cases) {
+      const cel = cels[name][index];
+      if (cel.bodyX == null) continue;
+      const [, , width, height] = cel.crop;
+      const density = Math.min(1, scale / pixelsPerUnit);
+      for (const facing of [-1, 1]) {
+        fieldCtx.setTransform(facing * scale, 0, 0, scale, 200.25, 250.75);
+        fieldRig.draw(fieldCtx, { ...unit, ...state, facing }, false);
+        const bodyX = blit.matrix.e + facing * scale * (blit.x + cel.bodyX / pixelsPerUnit);
+        assert(Math.abs(bodyX - 200.25) < .001 && blit.matrix.f === 250.75,
+          'Frontier walk did not anchor the body to the world position: ' + name + '.' + index + ' at ' + bodyX);
+        assert(blit.sprite.width === Math.round(width * density) && blit.sprite.height === Math.round(height * density),
+          'Cached sprite does not match the canvas density: ' + name);
+        assert(blit.smoothing === (density === 1) && fieldCtx.imageSmoothingEnabled,
+          'Screen-sized cel was softened again or changed smoothing for the scene: ' + name);
+      }
+    }
+  }
+
   const sides = [['ally', '青玉'], ['enemy', '赤旗'], ['third', '玄甲'], ['fourth', '金戈']];
   const hues = sides.map(([side]) => {
     const context = canvas(520, 300).getContext('2d', { willReadFrequently: true });
@@ -550,6 +637,8 @@ async function renderInBrowser() {
   }
 
   const scenes = [];
+  const battlefield = {};
+  const png = layer => layer.toDataURL('image/png').split(',')[1];
   for (const [query, needsTactician] of [
     ['training=commander&without-tactician', false], ['training=duel', true], ['level=frontier', true],
   ]) {
@@ -582,16 +671,312 @@ async function renderInBrowser() {
       key('keyup');
       await waitFor(() => game.renderCheck.modes.has('exit'), 'crossbow exit');
     }
+    if (query === 'level=frontier') {
+      const byId = id => game.document.getElementById(id);
+      const shell = game.document.querySelector('.skirmish-shell');
+      const panel = byId('frontier-economy');
+      const field = byId('battle-canvas');
+      const key = code => field.dispatchEvent(new game.KeyboardEvent('keydown', { code, bubbles: true }));
+      const { frontier: war } = game.renderCheck.frontier;
+      assert(!panel.hidden && game.document.querySelector('[data-eco="ally"]').textContent.includes('铁'), 'Frontier iron HUD');
+      byId('skirmish-start').click();
+      frame.style.width = '390px';
+      key('KeyB');
+      const button = order => panel.querySelector(`[data-order="${order}"]`);
+      await waitFor(() => panel.open && !button('cook-roast').disabled, 'Narrow economy panel');
+      button('cook-roast').click();
+      button('smith-blade').click();
+      const card = button('smith-heavy').closest('[data-key]');
+      const cardBounds = card.getBoundingClientRect();
+      button('smith-heavy').querySelector('strong').click();
+      button('smith-heavy').querySelector('[data-stock]').click();
+      const own = war.armies.ally;
+      const helmet = own.smithQueue.find(entry => entry.key === 'smith-heavy');
+      assert(helmet?.count === 2 && card.querySelector('.frontier-order-amount').textContent === '×2', 'Two recipe clicks add two batches');
+      const queuedBounds = card.getBoundingClientRect();
+      assert(cardBounds.height === queuedBounds.height && cardBounds.width === queuedBounds.width &&
+        cardBounds.top === queuedBounds.top, 'A queued card keeps its original bounds');
+      const remove = new game.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 });
+      button('smith-heavy').dispatchEvent(remove);
+      assert(remove.defaultPrevented && helmet.count === 1, 'Recipe right click removes one batch');
+      helmet.count = 99;
+      await waitFor(() => button('smith-heavy').hasAttribute('data-at-cap'), 'Recipe card shows a full queue');
+      assert(!button('smith-heavy').disabled, 'Full recipe card still receives right click');
+      button('smith-heavy').querySelector('[data-stock]').click();
+      assert(helmet.count === 99, 'Clicking a full card does not add a batch');
+      button('smith-heavy').dispatchEvent(new game.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+      assert(helmet.count === 98, 'Full card still permits right-click removal');
+      helmet.count = 1;
+      const meatBeforeQueue = own.meat;
+      own.meat = 0;
+      button('cook-tiger').click();
+      button('cook-tiger').click();
+      assert(own.kitchenQueue.find(entry => entry.key === 'cook-tiger')?.count === 2 && !button('cook-tiger').disabled,
+        'A second click adds a recipe that has no materials');
+      for (let i = 0; i < 2; i++) button('cook-tiger').dispatchEvent(new game.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      own.meat = meatBeforeQueue;
+      await waitFor(() => own.kitchenQueue[0]?.reserved && own.smithQueue[0]?.reserved, 'Clicked recipes start production');
+      const [first, second] = own.smithQueue;
+      const row = panel.querySelector('[data-key="smith-heavy"]');
+      row.querySelector('[data-change="add"]').click();
+      assert(second.count === 2, 'Queue adds one batch');
+      row.querySelector('[data-change="remove"]').click();
+      assert(second.count === 1, 'Queue removes one unstarted batch');
+      const left = first.workLeft;
+      row.querySelector('[data-change="priority"]').click();
+      assert(own.smithQueue[0] === second && first.reserved && first.workLeft === left, 'Priority preserves reserved progress');
+      assert(panel.querySelector('[data-key="smith-blade"] .frontier-order-slot').title.includes('已暂停'), 'Paused order is labeled');
+      assert(byId('frontier-kitchen-orders').querySelectorAll('[data-order]').length === 4, 'Four recipe choices');
+      assert(byId('frontier-weapon-orders').querySelectorAll('[data-order]').length === 3, 'Three weapon crafts');
+      assert(byId('frontier-armor-orders').querySelectorAll('[data-order]').length === 3, 'Three armor crafts');
+      assert(panel.querySelector('[data-stock="cook-roast"]').textContent.includes('库存'), 'Meal stock is visible');
+      assert(panel.querySelector('[data-stock="smith-blade"]').textContent.includes('库存'), 'Weapon stock is visible');
+      assert(byId('frontier-relic-orders').querySelectorAll('[data-relic]').length === 7, 'Seven relics for the chosen commander');
+      const { grain, iron, meat } = war.armies.ally;
+      button('ram').click();
+      assert(own.grain === grain && own.meat === meat && own.iron === iron && own.workshopQueue[0]?.key === 'ram',
+        'Workshop reserves nothing on queueing');
+      const orders = panel.querySelector('.frontier-work-orders');
+      const bounds = orders.getBoundingClientRect();
+      assert(bounds.right <= game.innerWidth && bounds.left >= 0 && bounds.top >= field.getBoundingClientRect().top &&
+        orders.scrollWidth <= orders.clientWidth, 'Economy panel fits the battlefield in a narrow viewport');
+      await waitFor(() => game.renderCheck.ecology.has('building') && game.renderCheck.ecology.has('drawUnit'), 'Camp and special unit draws');
+      await waitFor(() => ['smithy', 'larder', 'workshop', 'chef_cook'].every(key => game.renderCheck.frontierArt.has(key)),
+        'Frontier scene draws the shipped camp and resident cook atlas cels');
+      for (let i = 0; i < 170 && own.engineSlots.ram === undefined; i++) {
+        game.CommanderSkirmish.step(game.renderCheck.frontier, .05);
+      }
+      await waitFor(() => game.renderCheck.frontierArt.has('ram_move'), 'Assembled ram draws');
+      key('KeyM');
+      assert(shell.hasAttribute('data-overview') && game.getComputedStyle(panel).display === 'none', 'Overview hides work orders');
+      key('KeyM');
+      key('KeyB');
+      frame.style.width = '1060px';
+      await new Promise(resolve => game.requestAnimationFrame(() => game.requestAnimationFrame(resolve)));
+      const state = game.renderCheck.frontier;
+      const tactics = game.CommanderSkirmish;
+      const leader = state.units[own.commander];
+      const officer = state.units[own.strategist];
+      key('Tab');
+      assert(tactics.player(state) === officer && !byId('frontier-field-orders').hidden, 'Tab selects the strategist and shows field orders');
+      await waitFor(() => game.renderCheck.strategistMotion.has('idle') && game.renderCheck.camera, 'Strategist draws in camp');
+      const boundsOf = () => field.getBoundingClientRect();
+      const screen = (x, y) => {
+        const bounds = boundsOf();
+        return { clientX: bounds.left + bounds.width * x, clientY: bounds.top + bounds.height * y };
+      };
+      const pointer = (type, point, button = 0, buttons = 0) => {
+        field.dispatchEvent(new game.PointerEvent(type, { ...point, button, buttons, pointerId: 1, isPrimary: true,
+          pointerType: 'mouse', bubbles: true, cancelable: true }));
+      };
+      const snap = () => new Promise(resolve => game.requestAnimationFrame(() => game.requestAnimationFrame(resolve)));
+      const cameraStartX = game.renderCheck.camera.x;
+      pointer('pointerdown', screen(.62, .40), 0, 1);
+      pointer('pointermove', screen(.37, .40), -1, 1);
+      pointer('pointerup', screen(.37, .40));
+      await snap();
+      assert(game.renderCheck.camera.x > cameraStartX + 110, 'Left drag freely scrolls the strategist camera');
+      const mini = (x, y) => {
+        const bounds = boundsOf();
+        const w = Math.min(171, bounds.width * .34, bounds.height * .30 * state.arena.width / state.arena.height);
+        const h = w * state.arena.height / state.arena.width;
+        const scale = (h - 14) / state.arena.height;
+        return { clientX: bounds.right - 14 - w / 2 + (x - state.arena.width / 2) * scale,
+          clientY: bounds.bottom - 14 - h + 7 + y * scale };
+      };
+      const center = mini(4800, 2290);
+      pointer('pointerdown', center, 0, 1);
+      pointer('pointerup', center);
+      const click = new game.MouseEvent('click', { ...center, bubbles: true });
+      field.dispatchEvent(click);
+      await snap();
+      const camera = game.renderCheck.camera;
+      const mapBounds = boundsOf();
+      const mapWidth = Math.min(171, mapBounds.width * .34, mapBounds.height * .30 * state.arena.width / state.arena.height);
+      const mapScale = (mapWidth * state.arena.height / state.arena.width - 14) / state.arena.height;
+      // MouseEvent quantizes client coordinates in Chromium; compare to the position actually sent.
+      const expectedX = 4800 + (click.clientX - center.clientX) / mapScale;
+      const expectedY = 2290 + (click.clientY - center.clientY) / mapScale;
+      assert(Math.abs(camera.x + camera.w / 2 - expectedX) < 3 && Math.abs(camera.y + camera.h / 2 - expectedY) < 3,
+        'Left click jumps the camera on the minimap');
+      const ally = state.units.find(unit => unit.side === 'ally' && unit.profile.role === 'warrior' && unit.hp > 0);
+      Object.assign(leader, { x: 4590, y: 2220, stagger: 4, knockX: 0, knockY: 0, action: null });
+      Object.assign(ally, { x: 4950, y: 2330, stagger: 4, knockX: 0, knockY: 0, action: null });
+      const project = (x, y) => screen((x - camera.x) / camera.w, (y - camera.y) / camera.h);
+      const rightClick = point => {
+        pointer('pointerdown', point, 2, 2);
+        pointer('pointerup', point, 2);
+      };
+      rightClick(project(leader.x, leader.y));
+      rightClick(project(5080, 2450));
+      assert(leader.manualOrder?.point.x > 5020 && !ally.manualOrder, 'Right click selects the AI commander and orders him forward');
+      pointer('pointerdown', project(4515, 2140), 2, 2);
+      pointer('pointermove', project(5010, 2370), -1, 2);
+      await waitFor(() => game.renderCheck.selectionPainted, 'Green RTS selection rectangle');
+      pointer('pointerup', project(5010, 2370), 2);
+      rightClick(mini(4050, 2430));
+      assert(Math.abs(leader.manualOrder.point.x - 4050) < 55 && Math.abs(ally.manualOrder?.point.x - 4050) < 55,
+        'Right dragging selects a squad and right clicking the minimap orders all selected troops');
+      const foe = state.units.find(unit => unit.side === 'enemy' && unit.profile.role === 'warrior' && unit.hp > 0);
+      Object.assign(foe, { x: 5100, y: 2160, stagger: 4, knockX: 0, knockY: 0, action: null });
+      rightClick(project(foe.x, foe.y));
+      assert(leader.manualOrder?.targetIndex === foe.index && ally.manualOrder?.targetIndex === foe.index, 'Right click focuses the enemy');
+      own.stanceReadyAt = 0;
+      key('Digit2');
+      assert(leader.battleStance === 'wall' && ally.battleStance === 'wall', '2 changes the selected stance');
+      key('KeyZ');
+      assert(leader.advanceUntil > state.time && ally.advanceUntil > state.time && own.chargeReadyAt > state.time, 'Z advances with a cooldown');
+      key('KeyX');
+      assert(leader.tacticalOrder?.kind === 'hold' && ally.tacticalOrder?.kind === 'hold', 'X issues hold');
+      key('KeyC');
+      assert(leader.tacticalOrder?.kind === 'withdraw' && ally.tacticalOrder?.kind === 'withdraw', 'C issues withdrawal');
+      key('KeyV');
+      assert(!leader.tacticalOrder && !ally.tacticalOrder && !leader.manualOrder && !ally.manualOrder, 'V restores automatic orders');
+      key('Space');
+      await snap();
+      assert(Math.abs(game.renderCheck.camera.x + game.renderCheck.camera.w / 2 - officer.x) < 35, 'Space moves the camera back to the strategist');
+      key('KeyB');
+      own.meat = 0;
+      const position = [officer.x, officer.y];
+      button('cook-tiger').querySelector('small').click();
+      button('cook-tiger').click();
+      assert(own.kitchenQueue.find(entry => entry.key === 'cook-tiger')?.count === 2 &&
+        Math.abs(officer.commandAt - state.time) <= .05,
+        'Both clicks immediately queue a recipe and animate the distant strategist');
+      assert(officer.x === position[0] && officer.y === position[1], 'Ordering does not move the strategist');
+      officer.patrolAt = state.time;
+      await waitFor(() => ['idle', 'walk', 'command'].every(clip => game.renderCheck.strategistMotion.has(clip)), 'All strategist clips draw');
+      key('KeyB');
+      await snap();
+      battlefield.strategist = png(field);
+      byId('frontier-switch-control').click();
+      assert(tactics.player(state) === leader && byId('frontier-field-orders').hidden, 'HUD switches back to the same commander');
+    }
+    if (query === 'level=frontier') {
+      game.document.getElementById('skirmish-start').click();
+      const field = game.document.getElementById('battle-canvas');
+      const key = (type, code) => field.dispatchEvent(new game.KeyboardEvent(type, { code, bubbles: true }));
+      const startX = game.renderCheck.walk.x;
+      key('keydown', 'KeyA');
+      await waitFor(() => game.renderCheck.walk.x < startX - 60 && game.renderCheck.walk.gait > .6, 'frontier walk left');
+      key('keyup', 'KeyA');
+      await waitFor(() => game.renderCheck.walk.gait < .13, 'frontier return to idle');
+      const turnX = game.renderCheck.walk.x;
+      key('keydown', 'KeyD');
+      await waitFor(() => game.renderCheck.walk.x > turnX + 45 && game.renderCheck.walk.gait > .6, 'frontier walk right');
+      key('keyup', 'KeyD');
+    }
     assert(!game.renderCheck.errors.length, query + ': ' + game.renderCheck.errors.join(' / '));
     scenes.push(query);
     frame.remove();
   }
-  const png = layer => layer.toDataURL('image/png').split(',')[1];
+  const spectator = document.createElement('iframe');
+  spectator.style = 'position:absolute;left:-1800px;width:1550px;height:930px';
+  spectator.src = '/skirmish.html?level=frontier&spectator=1';
+  const spectatorLoaded = new Promise(resolve => spectator.addEventListener('load', resolve, { once: true }));
+  document.body.append(spectator);
+  await spectatorLoaded;
+  const game = spectator.contentWindow;
+  const field = game.document.getElementById('battle-canvas');
+  const { arena } = game.renderCheck.frontier;
+  const shell = game.document.querySelector('.skirmish-shell');
+  const keyMap = () => field.dispatchEvent(new game.KeyboardEvent('keydown', { code: 'KeyM', bubbles: true }));
+  const paint = () => new Promise(resolve => game.requestAnimationFrame(() => game.requestAnimationFrame(resolve)));
+  const focus = async (x, y) => {
+    if (!shell.hasAttribute('data-overview')) keyMap();
+    const bounds = field.getBoundingClientRect();
+    const overviewHeight = bounds.height - 88;
+    const width = Math.min(bounds.width - 32, overviewHeight * arena.width / arena.height);
+    const height = width * arena.height / arena.width;
+    const scale = width / arena.width;
+    const clientX = bounds.left + (bounds.width - width) / 2 + x * scale;
+    const clientY = bounds.top + 32 + (overviewHeight - height) / 2 + y * scale;
+    const point = { clientX, clientY, button: 0, bubbles: true };
+    field.dispatchEvent(new game.PointerEvent('pointerdown', { ...point, pointerType: 'mouse', isPrimary: true }));
+    field.dispatchEvent(new game.MouseEvent('click', point));
+    assert(!shell.hasAttribute('data-overview'), 'Clicking the overview moves the spectator camera');
+    await paint();
+  };
+  keyMap();
+  await waitFor(() => game.renderCheck.wallModules.size === 9, 'All nine fortification cels render in overview');
+  await waitFor(() => game.renderCheck.gateModules.size >= 5, 'Three camp themes and both intact border gate orientations render');
+  assert(shell.hasAttribute('data-overview'), 'Frontier overview opens');
+  const demonstrationDen = game.renderCheck.frontier.frontier.wildDens[1];
+  const demonstrationBeast = game.renderCheck.frontier.units[demonstrationDen.beast];
+  demonstrationBeast.hp = 0;
+  demonstrationDen.respawnAt = 28;
+  await paint();
+  battlefield.overview = png(field);
+  demonstrationBeast.hp = demonstrationBeast.maxHp;
+  demonstrationDen.respawnAt = Infinity;
+  for (const [side, suffix, dx, dy] of [
+    ['ally', 'southwest', -120, -178],
+    ['enemy', 'northeast', 145, -32],
+    ['enemy', 'northeast-corner', 145, 177],
+    ['third', 'southeast', 128, -178],
+  ]) {
+    const camp = arena.camps.find(home => home.side === side);
+    await focus(camp.x + dx, camp.y + dy);
+    battlefield[suffix] = png(field);
+  }
+  game.document.getElementById('skirmish-start').click();
+  game.document.getElementById('frontier-spectator-speed').click();
+  game.document.getElementById('frontier-spectator-speed').click();
+  const spectatorState = game.renderCheck.frontier;
+  await waitFor(() => game.renderCheck.frontier.time >= 8, 'Four-army spectator simulation');
+  const { borderPasses } = spectatorState.frontier;
+  for (const [id, name, xOffset, yOffset, breachedCel] of [
+    ['west', 'west-pass', 150, -70, '256,840'], ['north', 'north-pass', 0, 120, '1024,840'],
+  ]) {
+    const pass = borderPasses.find(site => site.id === id);
+    await focus(pass.x + xOffset, pass.y + yOffset);
+    battlefield[name] = png(field);
+    pass.gate.hp = 0;
+    await paint();
+    assert(game.renderCheck.gateModules.has(breachedCel), id + ' renders after breaching: ' +
+      game.renderCheck.errors.join(' / '));
+    battlefield[name + '-breached'] = png(field);
+    game.SkirmishFrontier.breach(spectatorState, pass.gate, 'ally');
+    await paint();
+    assert(pass.owner === 'ally' && pass.gate.hp === 2000, 'Breached perimeter gate converts to an owned tower');
+    if (id === 'north') battlefield['north-pass-tower'] = png(field);
+  }
+  for (const [side, suffix, dx, dy] of [
+    ['ally', 'southwest-open', -120, -178], ['enemy', 'northeast-open', 145, -32], ['third', 'southeast-open', 128, -178],
+  ]) {
+    const gate = spectatorState.units[spectatorState.frontier.armies[side].gate];
+    await focus(gate.x + dx, gate.y + dy);
+    const soldiers = spectatorState.units.filter(unit => unit.side === side && !unit.structure && !unit.cavalryRun && unit.hp > 0);
+    for (const [index, offset] of [-38, 55, 134].entries()) {
+      Object.assign(soldiers[index], { x: gate.x + gate.facing * offset, y: gate.y + (index - 1) * 20,
+        stagger: 2, knockX: 0, knockY: 0 });
+    }
+    assert(game.SkirmishFrontier.gateOpen(spectatorState, gate), gate.profile.name + ' is ready to render open');
+    await paint();
+    battlefield[suffix] = png(field);
+  }
+  await focus(4500, 2280);
+  const [plain, elite] = spectatorState.units.filter(unit => unit.side === 'ally' && unit.profile.weapon === 'spear' && unit.hp > 0);
+  const now = spectatorState.time;
+  for (const [index, unit] of [plain, elite].entries()) {
+    Object.assign(unit, { x: 4330 + index * 304, y: 2395, facing: 1, stagger: 0, aiPause: 8, knockX: 0, knockY: 0,
+      action: { kind: 'attack', attackStage: 1, dx: 1, dy: 0, facing: 1, windup: .25, recovery: .4, left: .24, hit: true } });
+  }
+  Object.assign(elite, { outfit: { weapon: 'blade', armor: 'heart', meal: 'revive' }, edgeStacks: 5, edgeUntil: now + 4,
+    heartGuardUntil: now + 4, reviveToken: 1 });
+  await paint();
+  battlefield.elite = png(field);
+  keyMap();
+  await paint();
+  assert(game.renderCheck.gateModules.size === 10, 'All camp gate and border passage cels draw: ' +
+    [...game.renderCheck.gateModules].join(' / '));
+  assert(!game.renderCheck.errors.length, 'Frontier spectator and fortification draws: ' + game.renderCheck.errors.join(' / '));
+  spectator.remove();
   await fetch('/report', {
     method: 'POST',
     body: JSON.stringify({
-      checkedCels, samples, scenes, biggestAreaChange, idleY, flicker, idleMotion, gateFailures,
-      grid: png(grid), factions: png(factionGrid),
+      checkedCels, samples, scenes, biggestAreaChange, idleY, flicker, idleMotion, gateFailures, strategistCels: strategistHashes.size,
+      grid: png(grid), factions: png(factionGrid), battlefield,
     }),
   });
 }
@@ -615,6 +1000,7 @@ function watchSceneRig() {
         if (key === 'vanguard' || rig.ready) renderCheck[key]++;
         const unit = args[1];
         if (key === 'tactician' && rig.ready && unit.side === 'ally') {
+          renderCheck.walk = { x: unit.x, gait: unit.gait ?? 0 };
           const mode = unit.action?.kind ?? (unit.crossbow?.recoil ? 'fire' :
             unit.crossbow ? 'aim' : unit.crossbowExit ? 'exit' : 'idle');
           renderCheck.currentMode = mode;
@@ -625,6 +1011,75 @@ function watchSceneRig() {
       return rig;
     };
   }
+  if (new URLSearchParams(location.search).get('level') !== 'frontier') return;
+  const { CommanderSkirmish: rules, SkirmishFrontierEcologyView: view } = globalThis;
+  const createBattle = rules.create;
+  rules.create = (...args) => {
+    const state = createBattle(...args);
+    Object.assign(state.frontier.armies.ally, { iron: 900, grain: 48, meat: 80 });
+    renderCheck.frontier = state;
+    return state;
+  };
+  renderCheck.ecology = new Set();
+  renderCheck.frontierArt = new Set();
+  renderCheck.wallModules = new Set();
+  renderCheck.gateModules = new Set();
+  renderCheck.strategistMotion = new Set();
+  const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (source, ...args) {
+    if (this.canvas.id === 'battle-canvas' && source instanceof HTMLCanvasElement &&
+        source.width === renderCheck.frontier.arena.width / 2 && args.length === 8 && args[2] > 1 && args[3] > 1 && args[6] > 0 && args[7] > 0) {
+      renderCheck.camera = { x: args[0] * 2, y: args[1] * 2, w: args[2] * 2, h: args[3] * 2 };
+    }
+    if (source.src?.endsWith('/frontier-camp-walls-atlas.png') && args.length === 8 && args[6] > 0 && args[7] > 0) {
+      renderCheck.wallModules.add(args.slice(0, 2).join(','));
+    }
+    if (source.src?.endsWith('/frontier-camp-gates-atlas.png') && args.length === 8 && args[6] > 0 && args[7] > 0) {
+      renderCheck.gateModules.add(args.slice(0, 2).join(','));
+    }
+    return drawImage.call(this, source, ...args);
+  };
+  const strokeRect = CanvasRenderingContext2D.prototype.strokeRect;
+  CanvasRenderingContext2D.prototype.strokeRect = function (x, y, w, h) {
+    if (this.canvas.id === 'battle-canvas' && this.strokeStyle === '#a0f7a1' && w > 6 && h > 6) renderCheck.selectionPainted = true;
+    return strokeRect.call(this, x, y, w, h);
+  };
+  const strategists = globalThis.SkirmishFrontierStrategist;
+  const createStrategist = strategists.create;
+  strategists.create = (...params) => {
+    const renderer = createStrategist(...params);
+    const draw = renderer.draw;
+    renderer.draw = (...args) => {
+      const drawn = draw(...args);
+      if (drawn && args[1].side === 'ally') renderCheck.strategistMotion.add(strategists.selectFrame(args[1], args[2]).name);
+      return drawn;
+    };
+    return renderer;
+  };
+  const assets = globalThis.SkirmishFrontierAssets;
+  const createAssets = assets.create;
+  assets.create = (...params) => {
+    const rig = createAssets(...params);
+    const draw = rig.draw;
+    rig.draw = (...args) => {
+      const drawn = draw(...args);
+      if (drawn) renderCheck.frontierArt.add(args[1]);
+      return drawn;
+    };
+    return rig;
+  };
+  const createView = view.create;
+  view.create = (...params) => {
+    const rig = createView(...params);
+    for (const name of ['building', 'drawUnit']) {
+      const draw = rig[name];
+      rig[name] = (...args) => {
+        renderCheck.ecology.add(name);
+        return draw(...args);
+      };
+    }
+    return rig;
+  };
 }
 
 async function chromiumPath() {
@@ -652,7 +1107,7 @@ async function main() {
   const tempRoot = path.resolve(tmpdir());
   const browser = await chromiumPath();
   const profile = await mkdtemp(path.join(tempRoot, 'sanguo-check-'));
-  const scripts = ['frontier', 'mounted-combo', 'charge-drill', 'frontier-cavalry', 'rules', 'rig', 'commander', 'horse'];
+  const scripts = ['frontier-strategist', 'frontier-ecology', 'frontier', 'mounted-combo', 'charge-drill', 'frontier-cavalry', 'rules', 'rig', 'commander', 'horse'];
   const checkPage = '<!doctype html><meta charset="utf-8"><body>' +
     scripts.map(name => '<script src="/skirmish-' + name + '.js"></script>').join('') +
     '<script src="/layout.js"></script><script>(' + renderInBrowser.toString() + ')().catch(error => ' +
@@ -754,15 +1209,24 @@ async function main() {
     console.log('Idle ranges: torso ' + motion.torsoRange.toFixed(3) + ', head ' + motion.headRange.toFixed(3) +
       ' world units; sole ' + motion.soleRange.toFixed(2) + ', crown ' + motion.crownRange.toFixed(2) + ' atlas px');
     assert.deepEqual(report.gateFailures, [], 'Tactician anti-flicker gates');
+    const battlefieldShots = ['overview', 'southwest', 'southwest-open', 'northeast', 'northeast-open', 'northeast-corner',
+      'southeast', 'southeast-open', 'west-pass', 'west-pass-breached', 'north-pass', 'north-pass-breached', 'elite',
+      'north-pass-tower', 'strategist'];
     await Promise.all([
       writeFile(output, Buffer.from(report.grid, 'base64')),
       writeFile(factionsOutput, Buffer.from(report.factions, 'base64')),
+      ...battlefieldShots.map(name =>
+        writeFile(path.join(tempRoot, `sanguo-frontier-queues-${name}.png`), Buffer.from(report.battlefield[name], 'base64'))),
     ]);
     console.log('Verified ' + report.checkedCels + ' whole cels, ' + report.samples + ' scene draws, and ' +
       report.scenes.join(', '));
+    console.log('Verified ' + report.strategistCels + ' strategist cels (8 idle / 12 walk / 4 command), role switching, camera, RTS orders and double-click queues.');
     console.log('Largest adjacent silhouette area change: ' + (100 * report.biggestAreaChange).toFixed(1) + '%');
     console.log(output);
     console.log(factionsOutput);
+    for (const name of battlefieldShots) {
+      console.log(path.join(tempRoot, `sanguo-frontier-queues-${name}.png`));
+    }
   } finally {
     clearTimeout(timeout);
     server.closeAllConnections();

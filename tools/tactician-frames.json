@@ -335,6 +335,7 @@
           ],
           "crown": 18,
           "height": 109,
+          "bodyX": 187,
           "stepX": 22.5,
           "support": [
             258,
@@ -360,6 +361,7 @@
           ],
           "crown": 18,
           "height": 109,
+          "bodyX": 569,
           "stepX": 13.5,
           "support": [
             632,
@@ -385,6 +387,7 @@
           ],
           "crown": 18,
           "height": 110,
+          "bodyX": 966,
           "stepX": 4.5,
           "support": [
             1001,
@@ -410,6 +413,7 @@
           ],
           "crown": 17,
           "height": 110,
+          "bodyX": 1362,
           "stepX": -4.5,
           "support": [
             1346,
@@ -435,6 +439,7 @@
           ],
           "crown": 353,
           "height": 111,
+          "bodyX": 183,
           "stepX": -13.5,
           "support": [
             156,
@@ -460,6 +465,7 @@
           ],
           "crown": 354,
           "height": 109,
+          "bodyX": 573,
           "stepX": -22.5,
           "support": [
             534,
@@ -485,6 +491,7 @@
           ],
           "crown": 356,
           "height": 109,
+          "bodyX": 966,
           "stepX": 22.5,
           "support": [
             1040,
@@ -510,6 +517,7 @@
           ],
           "crown": 356,
           "height": 109,
+          "bodyX": 1363,
           "stepX": 13.5,
           "support": [
             1420,
@@ -535,6 +543,7 @@
           ],
           "crown": 692,
           "height": 110,
+          "bodyX": 185,
           "stepX": 4.5,
           "support": [
             214,
@@ -560,6 +569,7 @@
           ],
           "crown": 690,
           "height": 110,
+          "bodyX": 573,
           "stepX": -4.5,
           "support": [
             572,
@@ -585,6 +595,7 @@
           ],
           "crown": 689,
           "height": 110,
+          "bodyX": 965,
           "stepX": -13.5,
           "support": [
             927,
@@ -610,6 +621,7 @@
           ],
           "crown": 689,
           "height": 109,
+          "bodyX": 1362,
           "stepX": -22.5,
           "support": [
             1310,
@@ -2201,6 +2213,7 @@
           ],
           "crown": 39,
           "height": 107,
+          "bodyX": 181,
           "stepX": 15.75,
           "muzzle": [
             298,
@@ -2230,6 +2243,7 @@
           ],
           "crown": 36,
           "height": 109,
+          "bodyX": 560,
           "stepX": 5.25,
           "muzzle": [
             673,
@@ -2259,6 +2273,7 @@
           ],
           "crown": 39,
           "height": 108,
+          "bodyX": 959,
           "stepX": -5.25,
           "muzzle": [
             1063,
@@ -2288,6 +2303,7 @@
           ],
           "crown": 37,
           "height": 109,
+          "bodyX": 1353,
           "stepX": -15.75,
           "muzzle": [
             1471,
@@ -2317,6 +2333,7 @@
           ],
           "crown": 519,
           "height": 109,
+          "bodyX": 176,
           "stepX": 15.75,
           "muzzle": [
             296,
@@ -2346,6 +2363,7 @@
           ],
           "crown": 521,
           "height": 107,
+          "bodyX": 564,
           "stepX": 5.25,
           "muzzle": [
             678,
@@ -2375,6 +2393,7 @@
           ],
           "crown": 520,
           "height": 109,
+          "bodyX": 965,
           "stepX": -5.25,
           "muzzle": [
             1092,
@@ -2404,6 +2423,7 @@
           ],
           "crown": 520,
           "height": 109,
+          "bodyX": 1364,
           "stepX": -15.75,
           "muzzle": [
             1492,

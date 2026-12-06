@@ -20,6 +20,7 @@
     enemy: { dark: '#632f35', light: '#d88777' },
     third: { dark: '#373252', light: '#bdb2ed' },
     fourth: { dark: '#573f20', light: '#f3ca79' },
+    garrison: { dark: '#3f3b36', light: '#ded0ac' },
   };
   const { part, segment, leg, bakeRearLeg } = createRig(atlas, parts, { thighLength: 20, shinLength: 16, bootScale: .17 });
   const originalPaint = color => color;

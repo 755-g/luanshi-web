@@ -17,6 +17,7 @@
     enemy: { shade: '#52262e', mid: '#a3444d', light: '#e59982' },
     third: { shade: '#2c2c4c', mid: '#5f558d', light: '#bdb2ed' },
     fourth: { shade: '#573f20', mid: '#ad813d', light: '#f3ca79' },
+    garrison: { shade: '#3f3b36', mid: '#746556', light: '#ded0ac' },
     commander: { shade: '#284777', light: '#b2dbf1' },
   };
   const { polygon, joint, createRig, bakeBrightness, brightnessPaint } = globalThis.SkirmishRig;
