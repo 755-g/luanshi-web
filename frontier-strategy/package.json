@@ -1,0 +1,11 @@
+{
+  "name": "luanshi-web-lan",
+  "private": true,
+  "scripts": {
+    "lan": "node lan-server.cjs",
+    "test:lan": "node --test lan.test.cjs"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  }
+}

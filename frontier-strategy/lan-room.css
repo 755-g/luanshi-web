@@ -1,0 +1,75 @@
+.lan-mode .game-menu,
+.lan-mode .training-loadout,
+.lan-mode .skirmish-ready-actions,
+.lan-mode .restart-icon {
+  display: none;
+}
+
+.lan-mode [hidden] {
+  display: none !important;
+}
+
+#lan-room {
+  display: grid;
+  justify-items: center;
+  gap: .9rem;
+  width: min(100%, 38rem);
+}
+
+#lan-room #lan-status {
+  min-height: 1.4em;
+  margin: 0;
+  font-size: 1rem;
+  color: #f7e6c4;
+}
+
+#lan-actions, #lan-lobby, #lan-join {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: .65rem;
+}
+
+#lan-room label, #lan-room-code {
+  color: #fae4bb;
+}
+
+#lan-room-code {
+  font: 700 1.25rem ui-monospace, monospace;
+  letter-spacing: .13em;
+}
+
+#lan-room button, #lan-room input, #lan-room select, #lan-leave {
+  border: 1px solid #a98a58;
+  border-radius: .3rem;
+  padding: .5rem .75rem;
+  background: #352b20;
+  color: #fff1d4;
+  min-height: 2.55rem;
+  font: inherit;
+}
+
+#lan-room :is(#lan-create, #lan-start):not(:disabled) {
+  background: #e3bf7e;
+  color: #231a11;
+  font-weight: 700;
+}
+
+#lan-room button:disabled {
+  opacity: .53;
+}
+
+#lan-code-input {
+  width: 7rem;
+  text-align: center;
+}
+
+#lan-result-note {
+  margin: 0;
+}
+
+
+.lan-mode .skirmish-shell[data-overview] .skirmish-objective {
+  visibility: hidden;
+}

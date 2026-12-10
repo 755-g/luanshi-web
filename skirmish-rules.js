@@ -314,17 +314,26 @@
   // Unlike a shield stance this does not change facing, movement, attack or guard state.
   const ironGeneral = {
     name: '铁山', role: 'commander', commanderKey: 'iron', weapon: 'fist', hp: 2550, speed: 193,
-    interval: .93, aiPause: .64, reach: 76, footOnly: true, dashSpeed: 275, dashDelay: 4,
+    interval: .77, aiPause: .40, reach: 85, footOnly: true, dashSpeed: 275, dashDelay: 4,
     attacks: [
-      { windup: .19, recovery: .16, shape: { name: '沉肩靠', type: 'cleave', range: 76, width: 31,
-        angle: .66, damage: 102, knock: 16, stagger: .32, color: '#dfb376' } },
-      { windup: .26, recovery: .38, shape: { name: '崩山拳', type: 'cleave', range: 80, width: 33,
-        angle: .62, damage: 162, knock: 185, stagger: .42, heavy: true, color: '#ecc48a' } },
+      { windup: .18, recovery: .16, shape: { name: '左探拳', type: 'sector', range: 85,
+        angle: 1.10, damage: 64, knock: 9, stagger: .18, color: '#dfb376' } },
+      { windup: .18, recovery: .19, shape: { name: '右直拳', type: 'sector', range: 89,
+        angle: 1.21, damage: 59, knock: 11, stagger: .19, color: '#edd2a0' } },
+      { windup: .19, recovery: .155, shape: { name: '斜掏拳', type: 'sector', range: 82,
+        angle: 1.14, damage: 67, knock: 9, stagger: .19, color: '#dfb376' } },
+      { windup: .175, recovery: .165, shape: { name: '反背拳', type: 'sector', range: 87,
+        angle: 1.19, damage: 62, knock: 10, stagger: .18, color: '#edd2a0' } },
+      { windup: .205, recovery: .18, shape: { name: '上挑拳', type: 'sector', range: 84,
+        angle: 1.15, damage: 72, knock: 11, stagger: .22, color: '#dfb376' } },
+      { windup: .44, recovery: .36, shape: { name: '破山重拳', type: 'sector', range: 96,
+        angle: .67, unitOnly: true, damage: 231, knock: 395, stagger: .48, heavy: true, finisher: true,
+        ironHeavy: true, color: '#ffe5af' } },
     ],
-    skill: { name: '撼地摔', description: '正面贴身抓摔一人；落空不追身', type: 'grapple', unitOnly: true,
-      range: 78, width: 32, angle: .66, damage: 295, knock: 80, stagger: .65, heavy: true,
-      grabAt: .24, windup: .59, recovery: .38, cooldown: 8, lockFacing: true, color: '#e9bd82' },
-    ironCoat: { name: '铁衣', duration: 2.5, cooldown: 15, damageTaken: .35 },
+    skill: { name: '合拳重震', description: '原地蓄势，以双拳震退周围敌人', type: 'iron_shock',
+      unitOnly: true, range: 93, damage: 260, knock: 510, stagger: .52, heavy: true,
+      windup: .42, recovery: .36, cooldown: 8, lockFacing: true, color: '#ffe3a6' },
+    ironCoat: { name: '铁衣', duration: 2.5, cooldown: 15, damageTaken: .35, punchTimeScale: .72 },
   };
   const commanders = Object.freeze({ vanguard: commander, tactician: tacticianCommander, bowmaster: bowCommander, iron: ironGeneral });
   const commanderKeys = Object.keys(commanders);
@@ -678,7 +687,7 @@
 
   function canTreat(state, unit) {
     return state.phase === 'fighting' && unit?.medicine?.carried === true && unit.medicine.bandageLeft === 0 &&
-      unit.hp > 0 && !grabber(state, unit) && unit.hp < unit.maxHp && !isMounted(state, unit) && !unit.action && !unit.flourish && !unit.crossbow && !unit.spearGuard &&
+      unit.hp > 0 && unit.hp < unit.maxHp && !isMounted(state, unit) && !unit.action && !unit.flourish && !unit.crossbow && !unit.spearGuard &&
       unit.dash <= 0 && !unit.jump && unit.stagger <= 0;
   }
 
@@ -745,7 +754,7 @@
   function canMount(state) {
     const horse = state.frontier?.horse;
     const unit = player(state);
-    if (!horse || horse.rider !== null || unit?.profile.role !== 'commander' || unit.profile.footOnly || grabber(state, unit) || unit.hp <= 0 ||
+    if (!horse || horse.rider !== null || unit?.profile.role !== 'commander' || unit.profile.footOnly || unit.hp <= 0 ||
         state.phase !== 'fighting' || unit.action || unit.spearGuard || unit.dash > 0 || unit.jump || unit.stagger > 0 ||
         distance(unit, horse) > MOUNT_RANGE) return false;
     const point = frontier.travel(unit, horse.x, horse.y, false);
@@ -818,26 +827,12 @@
     return true;
   }
 
-  // A grab belongs to one live action, not a timer on its victim. An interrupted
-  // throw thus immediately releases its target, without clearing unrelated stun.
-  function grabber(state, unit) {
-    const holder = unit && state.units[unit.grabbedBy];
-    return holder?.hp > 0 && !holder.action?.hit && holder.action?.grabbed === unit.index ? holder : null;
-  }
-
-  function grabHeight(state, unit) {
-    const action = grabber(state, unit)?.action;
-    if (!action) return 0;
-    const t = clamp(1 - action.left / Math.max(.001, action.windup - ironGeneral.skill.grabAt), 0, 1);
-    return 42 * Math.sin(Math.PI * t);
-  }
-
   const ironActive = (state, unit) => !!unit?.profile.ironCoat && unit.hp > 0 &&
     unit.ironUntil > state.time + 1e-8;
 
   function canIron(state, unit) {
     return !!unit?.profile.ironCoat && state.phase === 'fighting' && unit.hp > 0 &&
-      state.time + 1e-8 >= unit.ironReadyAt && unit.stagger <= 1e-8 && !grabber(state, unit) &&
+      state.time + 1e-8 >= unit.ironReadyAt && unit.stagger <= 1e-8 &&
       !unit.reaction && !unit.jump && unit.dash <= 0 && !isMounted(state, unit);
   }
 
@@ -847,13 +842,22 @@
     const coat = unit.profile.ironCoat;
     unit.ironUntil = state.time + coat.duration;
     unit.ironReadyAt = state.time + coat.cooldown;
+    const action = unit.action;
+    if (action?.attackStage && !action.hit) {
+      // Keep the current windup progress when L is pressed with a punch already on the way.
+      action.ironPunch = true;
+      action.left *= coat.punchTimeScale;
+      action.windup *= coat.punchTimeScale;
+      action.recovery *= coat.punchTimeScale;
+      unit.attackCooldown *= coat.punchTimeScale;
+    }
     state.effects.push({ type: 'cue', cue: 'iron-on', source: unit.index, id: ++state.cueId,
       x: unit.x, y: unit.y, life: .28, duration: .28 });
     return true;
   }
 
   function canUseStance(state, unit) {
-    return state.phase === 'fighting' && unit.hp > 0 && !isMounted(state, unit) && !grabber(state, unit) &&
+    return state.phase === 'fighting' && unit.hp > 0 && !isMounted(state, unit) &&
       !unit.action && unit.dash <= 0 && !unit.jump && unit.stagger <= 0;
   }
 
@@ -1013,7 +1017,7 @@
     const profile = unit.profile;
     const rollCancel = kind === 'dash' && profile.roll && unit.action?.kind === 'attack' && unit.action.hit;
     if (state.phase !== 'fighting' || unit.dummy || unit.hp <= 0 || (unit.action && !rollCancel) || unit.flourish || unit.spearGuard ||
-        unit.dash > 0 || unit.stagger > 0 || grabber(state, unit)) return false;
+        unit.dash > 0 || unit.stagger > 0) return false;
     const mounted = isMounted(state, unit);
     if (unit.jump?.mounted || (mounted && !mountedActionAllowed(unit, kind))) return false;
     if ((kind === 'banner' && !profile.banner) || (kind === 'volley' && !profile.volley)) return false;
@@ -1076,7 +1080,9 @@
     const backLeap = aerial && tactician;
     const diveRise = backLeap ? 54 - diveHeight * .30
       : aerial && jumpProgress < .5 ? Math.max(0, EARLY_DIVE_HOP - diveHeight) : 0;
-    const durationScale = mounted || tactician || profile.volley ? 1 : ACTION_DURATION_SCALE;
+    const ironPunch = attackStage > 0 && ironActive(state, unit);
+    const durationScale = ironPunch ? profile.ironCoat.punchTimeScale
+      : mounted || tactician || profile.volley || profile.ironCoat ? 1 : ACTION_DURATION_SCALE;
     const windup = aerial && !backLeap ? .115 + .105 * diveHeight / JUMP_HEIGHT : actionProfile.windup * durationScale;
     // The sword releases mid-leap. Only the last .14 seconds of its recovery run on the ground.
     const recovery = actionProfile.recovery * durationScale + (backLeap ? actionProfile.retreatDuration - windup : 0);
@@ -1099,6 +1105,7 @@
     const shots = kind === 'volley' ? profile.volley.spreads.length : actionProfile.shots;
     unit.action = { kind: actionKind, attackStage, x: unit.x, y: unit.y, dx, dy,
       windup, left: windup, recovery, hit: false, chain,
+      ...(ironPunch ? { ironPunch } : {}),
       ...(shots ? { round: 0, shots, interval: actionProfile.interval } : {}),
       ...(backLeap ? { airOrigin: { x: unit.x, y: unit.y } } : {}),
       ...(mounted ? { mounted } : {}), ...(mounted && profile === bowCommander ? { facing: dx } : {}),
@@ -1190,6 +1197,7 @@
   }
 
   function contains(shape, direction, x, y) {
+    if (shape.type === 'iron_shock') return Math.hypot(x, y) <= shape.range;
     const along = direction.dx * x + (shape.mountedThrust ? direction.dy * y : 0);
     const across = shape.mountedThrust ? direction.dx * y - direction.dy * x : y;
     if (!shape.flank && along <= 0) return false;
@@ -1293,28 +1301,6 @@
     attacker.guard = 0;
     attacker.stagger = Math.max(attacker.stagger, deflectStagger);
     attacker.reaction = { kind: 'stagger', dx: -dx, dy: -dy, left: attacker.stagger, duration: attacker.stagger };
-  }
-
-  function catchForSlam(state, unit, action, shape) {
-    action.grabChecked = true;
-    const contacts = impactTargets(state, unit, action, shape).filter(({ target }) =>
-      !grabber(state, target) && jumpHeight(target.jump) < 24 && airHeight(target.reaction) < 24);
-    contacts.sort((a, b) => distance(a.target, unit) - distance(b.target, unit) || a.target.index - b.target.index);
-    const victim = contacts[0]?.target;
-    if (!victim) return;
-    action.contactId = victim.index;
-    // An armored enemy still takes mitigated damage if it stays in reach; neither it
-    // nor a mounted target is lifted, rooted, or tracked out of the contact cone.
-    if (victim.dummy || ironActive(state, victim) || isMounted(state, victim)) return;
-    action.grabbed = victim.index;
-    victim.grabbedBy = unit.index;
-    victim.action = victim.combo = victim.jump = victim.flourish = null;
-    victim.dash = victim.knockX = victim.knockY = 0;
-    victim.moving = false;
-    victim.spearGuard = false;
-    cancelTacticianControl(victim);
-    cancelTreatment(victim);
-    if (victim === player(state)) state.buffered = null;
   }
 
   function airHeight(reaction, elapsed) {
@@ -1684,10 +1670,6 @@
           Object.assign(action, { dx: unit.facing, dy: 0, facing: unit.facing });
         }
       }
-      if (action.kind === 'skill' && unit.profile.skill.type === 'grapple' && !action.grabChecked &&
-          action.windup - action.left + 1e-8 >= unit.profile.skill.grabAt) {
-        catchForSlam(state, unit, action, unit.profile.skill);
-      }
       if (action.left > 1e-8) continue;
       const shape = area(unit);
       if (shape.type === 'arrow') {
@@ -1700,25 +1682,14 @@
       } else if (shape.type === 'banner') applyBanner(state, unit, controlled);
       else if (shape.type === 'sword_wave') launchWave(state, unit, action, shape, action.airHitIds);
       else {
-        let targets = impactTargets(state, unit, action, shape);
-        if (shape.type === 'grapple') {
-          const victim = state.units[action.grabbed];
-          if (victim?.hp > 0 && grabber(state, victim) === unit) {
-            targets = [{ target: victim, x: victim.x, y: victim.y, dx: action.dx, dy: 0, guarded: victim.guard > 0 }];
-            delete victim.grabbedBy;
-          } else targets = targets.filter(({ target }) => target.index === action.contactId);
-        }
-        if (unit.profile.ironCoat && action.attackStage === 1 && !targets.length) {
-          action.missedShoulder = true;
-          action.left += .18;
-        }
+        const targets = impactTargets(state, unit, action, shape);
         releases.push({ unit, action, shape, targets });
         const whiff = action.kind === 'skill' && !shape.wave && targets.length === 0;
         if (whiff) action.left += .18;
       }
       action.hit = true;
       action.left += action.recovery;
-      if (!action.missedShoulder && action.attackStage > 0 && action.attackStage < attackList(unit).length) {
+      if (action.attackStage > 0 && action.attackStage < attackList(unit).length) {
         unit.combo = { stage: action.attackStage + 1, left: action.left + COMBO_WINDOW,
           ...(action.mounted ? { mounted: true } : {}) };
       }
@@ -1747,7 +1718,8 @@
           contacts.push({ target: target.index, x, y, dx, dy, amount: 0, guarded: true, flourishBlock });
           continue;
         }
-        const braced = target.profile.role === 'commander' && basicStrike(action) && shape.type !== 'sword_wave' &&
+        const braced = target.profile.role === 'commander' && basicStrike(action) &&
+          shape.type !== 'sword_wave' && shape.type !== 'iron_shock' && !shape.ironHeavy &&
           (target.action?.attackStage || target.action?.aerial || target.action?.kind === 'skill');
         const unbalance = guarded && (shape.unbalance || shape.type === 'commander_sweep');
         const stagger = flourishBreak ? Math.max(.34, shape.stagger ?? 0) : braced || shieldBlock ? 0
@@ -1772,10 +1744,11 @@
       const immediateWave = shape.wave?.type === 'sword_wave' && !shape.waveDelay;
       if (immediateWave) launchWave(state, unit, action, shape.wave, new Set(contacts.map(contact => contact.target)));
       const duration = shape.type === 'charge' ? shape.flight : shape.wave ? .57
-        : action.kind === 'skill' ? .46 : action.attackStage >= 3 || action.aerial ? .30 : .24;
+        : shape.type === 'iron_shock' ? .51 : action.kind === 'skill' ? .46 : action.attackStage >= 3 || action.aerial ? .30 : .24;
       state.effects.push({ type: 'impact', id: ++state.impactId, source: unit.index, kind: action.kind,
         weapon: unit.profile.weapon, attackStage: action.attackStage,
         hits: contacts.length, contacts, ...(action.mounted ? { mounted: true } : {}),
+        ...(action.ironPunch ? { ironPunch: true } : {}),
         ...(immediateWave ? { waveReleased: true } : {}),
         shape, x: action.x, y: action.y, dx: action.dx, dy: action.dy, life: duration, duration });
     }
@@ -2187,7 +2160,7 @@
     }
     if (profile.ironCoat) {
       if (!target.structure && (range <= 125 || (range <= 210 && target.action && !target.action.hit))) startIron(state, unit);
-      if (!target.structure && inReach(profile.skill) && startAction(state, unit, 'skill', { x: facing })) return true;
+      if (!unit.combo && !target.structure && inReach(profile.skill) && startAction(state, unit, 'skill', { x: facing })) return true;
       return false;
     }
     if (profile.crossbow) {
@@ -2288,7 +2261,7 @@
   function decide(state, unit, input, dt, positions, activeUnits, chargingRiders) {
     if (unit.captureSalute && (unit.action || unit.reaction || unit.stagger > 0 || unit.guard > 0 || unit.dash > 0 ||
         state.time >= unit.captureSalute.until || unit === player(state))) unit.captureSalute = null;
-    if (grabber(state, unit) || unit.profile.role === 'cavalry' || unit.dummy || unit.structure || unit.hp <= 0) return;
+    if (unit.profile.role === 'cavalry' || unit.dummy || unit.structure || unit.hp <= 0) return;
     const controlled = unit === player(state) && !input.auto;
     if (chargingRiders && !controlled && frontierCavalryAI.brace(state, unit, dt, chargingRiders)) return;
     if (state.frontier && unit.profile.role === 'commander' && !controlled) {
@@ -2605,7 +2578,6 @@
         if (unit.hp > 0) state.effects.push({ type: 'cue', cue: 'iron-off', source: unit.index,
           id: ++state.cueId, x: unit.x, y: unit.y, life: .16, duration: .16 });
       }
-      if (unit.grabbedBy !== undefined && !grabber(state, unit)) delete unit.grabbedBy;
       if (unit.hp > 0) {
         const from = knockbackBodies && { x: unit.x, y: unit.y };
         tick(unit, dt, unit === controlled ? depthInput : undefined, state.time, knockbackBodies);
@@ -2796,7 +2768,7 @@
   }
 
   const api = { WIDTH, HEIGHT, FIELD, DASH_COOLDOWN, HOLD_THRESHOLD, commanders, create, begin, select, player, count, area, airHeight, jumpHeight,
-    BANDAGE_TIME, CAMP_TREATMENT_DELAY, canBandage, bandage, canIron, ironActive, grabHeight, act, turn, setFlourish, setSpearGuard, clearInput,
+    BANDAGE_TIME, CAMP_TREATMENT_DELAY, canBandage, bandage, canIron, ironActive, act, turn, setFlourish, setSpearGuard, clearInput,
     reinforce, isMounted, canMount, toggleMount, hasBannerBuff, drillOrder: chargeDrill.order, step };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else globalThis.CommanderSkirmish = api;

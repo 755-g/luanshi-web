@@ -79,3 +79,26 @@
 | `arrow-quick.wav` | 快射，每支箭一声较短的离弦声 |
 | `arrow-heavy.wav` | 普攻收尾重箭，略微放慢的离弦声 |
 | `arrow-volley.wav` | 连珠散射，每轮一次，播放速度略有变化 |
+
+## 铁山普攻命中音效
+
+取自 DavidW 在 OpenGameArt 发布的 [Punch SFX](https://opengameart.org/content/punch-sfx)，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。
+
+| 游戏文件 | 原始音效 | 用途 |
+| --- | --- | --- |
+| `fist-light.wav` | `punch_1.wav` | 第一、三、五记轻拳命中 |
+| `fist-light-alt.wav` | `punch_8.wav` | 第二、四记轻拳命中 |
+| `fist-heavy.wav` | `punch_9.wav` | 破山重拳命中 |
+
+游戏版裁至撞击起点，混为单声道，做了滤波、短淡入淡出和电平调整。成品为 44.1 kHz、16 位 PCM WAV，游戏按连招段数调整播放速度。
+
+## 铁山普攻破风音效
+
+取自 Soundholder 在 Freesound 发布的 [swipes and whooshes tshirt fast and short swings stereo ORTF 8040.wav](https://freesound.org/people/Soundholder/sounds/425856/)，许可为 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。来源为该录音的[公开高质量预览](https://cdn.freesound.org/previews/425/425856_4421503-hq.mp3)。
+
+| 游戏文件 | 预览片段 | 用途 |
+| --- | --- | --- |
+| `fist-swing.wav` | 0.352–0.486 秒 | 前五记轻拳破风 |
+| `fist-swing-heavy.wav` | 5.206–5.432 秒 | 破山重拳破风 |
+
+两段均转为单声道，经过变速、滤波、短淡入淡出和电平调整。成品为 44.1 kHz、16 位 PCM WAV。

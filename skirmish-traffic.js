@@ -311,6 +311,7 @@
   }
 
   function queuePassages(state, actors, requests, neighbors, ops, queues) {
+    if (ops.queueCampGates === false) return new Map();
     if (!gateTraffic.has(state)) gateTraffic.set(state, new Map());
     const halls = gateTraffic.get(state);
     for (const [key, hall] of halls) {

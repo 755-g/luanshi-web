@@ -8,11 +8,14 @@
   const query = new URLSearchParams(location.search);
   const training = query.get('training');
   const spectator = query.get('spectator') === '1';
+  const strategyPage = document.documentElement.dataset.frontierStrategy;
   const groups = [
     ['战斗', [
       ['battle', '2v2 武将战', './skirmish.html'],
       ['frontier', '四军争关', './skirmish.html?level=frontier'],
       ['frontier-spectator', '四军争关 · 观察者', './skirmish.html?level=frontier&spectator=1'],
+      ['frontier-strategy', '四军争关 · 军师版', './frontier-strategy/index.html'],
+      ['frontier-strategy-spectator', '军师版 · 观察者', './frontier-strategy/index.html?spectator=1'],
     ]],
     ['训练', [
       ['frontier-cavalry', '雁回关 · 骑兵测试', './skirmish.html?level=frontier-cavalry'],
@@ -26,6 +29,7 @@
   let current = ['dummy', 'duel', 'commander', 'charge'].includes(training) ? training : 'battle';
   if (query.get('level') === 'frontier') current = spectator ? 'frontier-spectator' : 'frontier';
   if (query.get('level') === 'frontier-cavalry') current = 'frontier-cavalry';
+  if (strategyPage !== undefined) current = strategyPage === 'lan' ? null : spectator ? 'frontier-strategy-spectator' : 'frontier-strategy';
 
   const links = [];
   for (const [group, destinations] of groups) {
@@ -55,7 +59,7 @@
     const ford = arena.value === 'ford';
     for (const { id, href, link } of links) {
       const separator = href.includes('?') ? '&' : '?';
-      link.href = ford && !href.includes('level=') && id !== 'charge' ? `${href}${separator}arena=ford` : href;
+      link.href = ford && !id.startsWith('frontier') && id !== 'charge' ? `${href}${separator}arena=ford` : href;
     }
   }
 

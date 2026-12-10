@@ -89,7 +89,7 @@
   const BOW_COMMANDER_CONTROLS = 'WASD 或方向键移动，J 四段连射，K 贯阵箭，L 连珠散射，左 Shift 翻滚，空格跳跃强化空中放出的箭';
   const MOUNTED_BOW_CONTROLS = 'WASD 或方向键骑行，空格骑马跳跃，J 四段连射，K 贯阵箭，L 连珠散射';
   const REAR_SHOT_OFFSET = { x: 48, y: 10 };
-  const IRON_CONTROLS = 'WASD 或方向键移动，J 沉肩靠接崩山拳，K 撼地摔，L 提前开启铁衣，左 Shift 短挪步';
+  const IRON_CONTROLS = 'WASD 或方向键移动，J 铁山六拳，K 合拳重震，L 铁衣（减伤、免控、出拳加快），左 Shift 短挪步';
   const MEDICINE_COLOR = '#a7edbf';
   const SPEAR_READY_TIP = 82;
   const SPEAR_THRUST_TIP = 59;
@@ -140,6 +140,15 @@
     volley: { volume: .63, voices: [] },
     pierce: { volume: .78, voices: [] },
   };
+  const fistSounds = {
+    light: { volume: .62, voices: [] },
+    'light-alt': { volume: .62, voices: [] },
+    heavy: { volume: .80, voices: [] },
+    swing: { volume: .66, voices: [] },
+    'swing-heavy': { volume: .66, voices: [] },
+  };
+  const fistRates = [1.06, .99, .98, 1.07, .91, .94];
+  const fistSwingRates = [1.06, .99, 1.02, 1.07, .94, 1];
   const bowAttackSounds = [arrowSounds.steady, arrowSounds.triple, arrowSounds.quick, arrowSounds.heavy];
   const bowVolleyRates = [1.04, 1, .96];
   const dashSounds = { slide: { volume: .40, voices: [] } };
@@ -150,7 +159,8 @@
   const captureSounds = { cheer: { volume: .62, voices: [] } };
   const openingSounds = { drums: { volume: 1, voices: [] } };
   const soundSets = { spear: spearSounds, lunge: lungeSounds, sword: swordSounds, shield: shieldSounds, arrow: arrowSounds,
-    dash: dashSounds, flourish: flourishSounds, ...(frontierMode ? { capture: captureSounds, opening: openingSounds } : {}) };
+    fist: fistSounds, dash: dashSounds, flourish: flourishSounds,
+    ...(frontierMode ? { capture: captureSounds, opening: openingSounds } : {}) };
   // Start each recording just before the blade accelerates through the shoulder and waist turns.
   const flourishSwings = [[.28, flourishSounds.shoulder], [1.34, flourishSounds.waist]];
   const launchedSpears = new Set();
@@ -969,7 +979,8 @@
       ctx.closePath();
     } else if (line) ctx.rect(0, -shape.width, shape.range, shape.width * 2);
     else {
-      const angle = shape.width >= shape.range ? shape.angle : Math.min(shape.angle, Math.asin(shape.width / shape.range));
+      const angle = shape.type === 'sector' || shape.width >= shape.range ? shape.angle
+        : Math.min(shape.angle, Math.asin(shape.width / shape.range));
       ctx.moveTo(0, 0);
       if (angle < shape.angle) ctx.lineTo(shape.width / Math.tan(shape.angle), -shape.width);
       ctx.arc(0, 0, shape.range, -angle, angle);
@@ -1407,19 +1418,9 @@
       return;
     }
     if (effect.weapon === 'fist') {
-      // A small contact mark at the victim, never an arena-sized shockwave.
-      if (shape.type === 'grapple' && effect.hits && !reducedMotion) {
-        const point = effect.contacts[0];
-        ctx.save();
-        ctx.translate(point.x * sx, point.y * sy);
-        ctx.scale(spriteScale, spriteScale);
-        ctx.globalAlpha *= progress * .7;
-        ctx.strokeStyle = '#ddbb86';
-        ctx.lineWidth = 1 + progress * 2;
-        ctx.beginPath();
-        ctx.ellipse(0, 0, 10 + 19 * (1 - progress), 3 + 5 * (1 - progress), 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+      if (shape.type === 'iron_shock') {
+        globalThis.SkirmishIron.drawShockGround(ctx, effect, shape.range, effect.duration * (1 - progress),
+          { sx, sy, scale: spriteScale * COMMANDER_SCALE, reduced: reducedMotion });
       }
     } else if (vanguard) {
       if (effect.mounted || (spearAttack && effect.attackStage > 0)) {
@@ -1845,7 +1846,7 @@
     const mounted = rules.isMounted(battle, unit);
     const cavalry = unit.profile.role === 'cavalry';
     if (unit.profile.role === 'commander' && unit.hp > 0 && opacity === 1) drawCommanderRing(unit, active, mounted);
-    const lift = reducedMotion || (mounted && !cavalry) ? 0 : Math.max(rules.airHeight(unit.reaction), rules.grabHeight(battle, unit));
+    const lift = reducedMotion || (mounted && !cavalry) ? 0 : rules.airHeight(unit.reaction);
     const y = unit.y * sy - (mounted ? 0 : lift) * spriteScale;
     const action = unit.action;
     const axis = mounted ? unit.facing : action?.facing ?? action?.dx ?? unit.facing;
@@ -2899,7 +2900,10 @@
         if (action.left > action.rush) {
           drawWarning(unit, rules.area(unit), 1 - (action.left - action.rush) / action.windup);
         }
-      } else if ((action?.kind === 'skill' || action?.kind === 'volley') && !action.hit) {
+      } else if (action?.kind === 'skill' && unit.profile.ironCoat && !action.hit) {
+        globalThis.SkirmishIron.drawShockGround(ctx, unit, rules.area(unit).range, 1 - action.left / action.windup,
+          { sx, sy, scale: spriteScale * COMMANDER_SCALE, reduced: reducedMotion }, true);
+      } else if (action && !action.hit && (action.kind === 'skill' || action.kind === 'volley')) {
         drawWarning(unit, rules.area(unit), Math.max(0, Math.min(1, 1 - action.left / action.windup)));
       }
     }
@@ -2980,7 +2984,15 @@
       } else if (effect.type === 'impact' && (effect.shape.type === 'shield_bash' || isBowSkillArrow(effect)) &&
           (!frontierMode || onCamera(effect, 160))) drawImpact(effect);
     }
+    for (const effect of battle.effects) {
+      if (effect.type !== 'impact' || effect.weapon !== 'fist' ||
+          (frontierMode && !onCamera(effect, 200))) continue;
+      const age = effect.duration - effect.life + finishTime;
+      if (age < effect.duration) globalThis.SkirmishIron.drawPunchWind(ctx, effect, age,
+        { sx, sy, scale: spriteScale * COMMANDER_SCALE, reduced: reducedMotion });
+    }
     const labels = [];
+    const ironPractice = trainingMode === 'dummy' && active?.profile.ironCoat;
     if (active?.hp > 0) drawLabel(active, true, labels, labelHeights[active.index]);
     for (const unit of ordered) {
       if (unit === active || unit.hp <= 0 || unit.structure) continue;
@@ -3003,7 +3015,10 @@
         ctx.fillRect(x, y, 38 * spriteScale, 3);
         ctx.fillStyle = frontierMode ? sides[unit.side].color : '#ee9d88';
         ctx.fillRect(x, y, 38 * spriteScale * unit.hp / unit.maxHp, 3);
-      } else drawLabel(unit, false, labels, labelHeights[unit.index]);
+      } else {
+        const height = ironPractice && unit.dummy ? labelHeights[active.index] : labelHeights[unit.index];
+        drawLabel(unit, false, labels, height);
+      }
     }
     ctx.textAlign = 'center';
     ctx.font = '700 17px system-ui, sans-serif';
@@ -3015,7 +3030,7 @@
       const amount = effect.amount > 0 ? `+${effect.amount}` : String(effect.amount);
       const rise = reducedMotion ? 0 : 28 * (1 - remaining / effect.duration);
       const x = effect.x * sx;
-      const y = stackLabel(labels, x, effect.y * sy - 120 * spriteScale - rise,
+      const y = stackLabel(labels, x, effect.y * sy - (ironPractice ? 164 : 120) * spriteScale - rise,
         ctx.measureText(amount).width + 8, 15, 4);
       ctx.fillText(amount, x, y);
     }
@@ -3285,7 +3300,7 @@
     jumpHint.lastElementChild.textContent = bowCommander ? '重射' : tactician ? '后跃返射' : '下劈';
     horseJumpHint.hidden = observing || !mounted;
     flourishHint.hidden = observing || mounted || (!fighter.profile.flourish && !tactician && !iron);
-    flourishHint.lastElementChild.textContent = iron ? '提前开铁衣' : tactician ? '短按举旗 / 长按连弩' : '长按摇枪花';
+    flourishHint.lastElementChild.textContent = iron ? '铁衣 · 普攻提速' : tactician ? '短按举旗 / 长按连弩' : '长按摇枪花';
     spearGuardHint.hidden = observing || mounted || !fighter.profile.spearCounter;
     const spearGuardText = fighter.action?.kind === 'counter' ? '拨枪反刺'
       : fighter.spearGuard ? '架枪防御中' : '长按防御 · 近战弹反';
@@ -3295,7 +3310,7 @@
     bannerButton.hidden = observing || (!bowCommander && (mounted || (!tactician && !iron)));
     bannerButton.disabled = !playing || showOverview || bannerButton.hidden || mountedJumping || (iron && !ironReady);
     bannerButton.classList.toggle('is-rallied', iron ? ironActive : bannerActive);
-    bannerButton.querySelector('small').textContent = iron ? '2.5 秒全向减伤 65% · 免控' : bowCommander ? fighter.profile.volley.description : '短按举旗 / 长按连弩';
+    bannerButton.querySelector('small').textContent = iron ? '2.5 秒减伤 65% · 免控 · 快拳' : bowCommander ? fighter.profile.volley.description : '短按举旗 / 长按连弩';
     bannerButton.querySelector('b').textContent = iron ? '铁衣' : bowCommander ? fighter.profile.volley.name : crossbow ? fighter.profile.crossbow.name : '扬旗督战';
     bannerStatus.textContent = bowCommander ? volleyCooldown : ironLeft ? `生效 ${ironLeft}s` : bannerCooldown || (!iron && bannerActive ? '战意' : '');
     mountHint.hidden = !frontierMode || observing || iron || fighter.profile.role !== 'commander';
@@ -3317,11 +3332,13 @@
     const rideCombo = fighter.profile.mountedCombo ?? mountedCombo;
     const attackCount = mounted && !cavalry && !bowCommander ? rideCombo.attacks.length : fighter.profile.attacks.length;
     const bow = fighter.profile.weapon === 'bow';
+    const attackName = attackStage && fighter.action?.ironPunch && attackStage < 6
+      ? (attackStage % 2 ? '左拳' : '右拳') : attackStage ? rules.area(fighter).name : '';
     buttons.attack.querySelector('b').textContent = bowCommander ? (attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : '四段连射')
       : bow || cavalry ? fighter.profile.attacks[0].shape.name : aerial ? rules.area(fighter).name
-      : attackStage ? `${rules.area(fighter).name} · ${attackStage}/${attackCount}` : mounted ? rideCombo.NAME : iron ? '肩靠重拳' : tactician ? '惊鸿三剑' : '普攻';
+      : attackStage ? `${attackName} · ${attackStage}/${attackCount}` : mounted ? rideCombo.NAME : iron ? '铁山六拳' : tactician ? '惊鸿三剑' : '普攻';
     buttons.attack.querySelector('small').textContent = bowCommander ? (mounted ? '按住连射，自动回身' : '点按接段，长按连射')
-      : iron ? '肩靠命中，连按 J 接重拳' : bow ? '自动瞄准对手，可按住连射'
+      : iron ? (ironActive ? '铁衣 · 左右交替快拳' : '按住或连按 · 五记轻拳后蓄力重击') : bow ? '自动瞄准对手，可按住连射'
       : cavalry ? '沿骑行方向轻刺，按住 J 可连续出枪' : '按住 J 或补按接招';
     buttons.skill.querySelector('b').textContent = fighter.profile.skill.name;
     buttons.skill.querySelector('small').textContent = fighter.profile.skill.description;
@@ -3379,12 +3396,13 @@
     }
   }
 
-  function playSample(clip, fallback, rate = 1) {
+  function playSample(clip, fallback, rate = 1, volume = clip.volume) {
     const voice = clip.voices.find(voice => voice.paused && voice.readyState >= 2 && !voice.error);
     if (!voice) {
       fallback();
       return;
     }
+    voice.volume = volume;
     voice.preservesPitch = false;
     voice.playbackRate = rate;
     voice.currentTime = 0;
@@ -3609,11 +3627,36 @@
       return;
     }
     if (effect.weapon === 'fist') {
-      if (!soundEnabled || audio?.state !== 'running') return;
-      const now = audio.currentTime;
-      const slam = effect.shape.type === 'grapple';
-      breath(now, 'bandpass', solidHit ? 660 : 480, .08, .13);
-      if (solidHit || blocked) tone(now, 'sine', slam ? 132 : 150, slam ? 34 : 52, slam ? .25 : .14, .22);
+      if (!soundEnabled) return;
+      if (effect.shape.type === 'iron_shock') {
+        if (audio?.state !== 'running') return;
+        const now = audio.currentTime;
+        breath(now, 'lowpass', 490, .19, .23);
+        tone(now, 'sine', 103, 30, .28, solidHit ? .29 : .13);
+        if (solidHit || blocked) tone(now, 'sine', 157, 63, .088, .23);
+        return;
+      }
+      const stage = effect.attackStage - 1;
+      const heavyFist = effect.shape.ironHeavy;
+      const swing = heavyFist ? fistSounds['swing-heavy'] : fistSounds.swing;
+      const contact = solidHit || blocked;
+      playSample(swing, error => {
+        if (error?.name === 'AbortError' || !soundEnabled || audio?.state !== 'running') return;
+        const wind = [960, 865, 1050, 790, 1120, 550][stage];
+        breath(audio.currentTime, 'bandpass', wind, heavyFist ? .133 : .071, heavyFist ? .21 : .104);
+      }, fistSwingRates[stage], contact ? swing.volume * .58 : swing.volume);
+      if (solidHit) {
+        const clip = heavyFist ? fistSounds.heavy : stage % 2 ? fistSounds['light-alt'] : fistSounds.light;
+        playSample(clip, error => {
+          if (error?.name === 'AbortError' || !soundEnabled || audio?.state !== 'running') return;
+          const now = audio.currentTime;
+          tone(now, 'sine', heavyFist ? 121 : 157, heavyFist ? 34 : 63,
+            heavyFist ? .22 : .088, heavyFist ? .23 : .15);
+          breath(now, 'lowpass', heavyFist ? 730 : 1120, heavyFist ? .095 : .045, heavyFist ? .16 : .13);
+        }, fistRates[stage]);
+      } else if (blocked) {
+        playSpearSound('block');
+      }
       return;
     }
     if (effect.shape.type === 'charge') {
@@ -3735,7 +3778,9 @@
       }
       if (!nearby || effect.kind === 'flourish') continue;
       const contact = solid ?? blocked;
-      const slam = effect.shape.slam;
+      const shock = effect.shape.type === 'iron_shock';
+      const ironCombo = effect.weapon === 'fist' && effect.attackStage > 0;
+      const slam = effect.shape.slam || shock;
       const sweep = effect.shape.type === 'commander_sweep';
       const wave = effect.shape.type === 'commander_wave' || effect.shape.type === 'sword_wave';
       const aerial = effect.shape.aerial;
@@ -3747,10 +3792,13 @@
       const mountedSpear = commander && effect.mounted;
       const pause = sweep ? .090 : wave ? .018 : aerial ? .066 : mountedSpear ? [.034, .047, .078][effect.attackStage - 1]
         : commander ? [.033, .047, .036, .074, .058][effect.attackStage - 1]
+        : shock ? .075 : effect.ironPunch ? (effect.shape.ironHeavy ? .068 : .017)
+        : ironCombo ? [.024, .026, .024, .028, .032, .085][effect.attackStage - 1]
         : skill ? (shield ? .080 : .061) : heavy ? .047 : .031;
       const force = sweep ? (solid ? 12 : contact ? 7 : 3.4) : wave ? (solid ? 4.8 : 2)
         : !solid ? (slam ? 3.2 : 2) : aerial ? 7.2 : mountedSpear ? [4, 5.1, 8.7][effect.attackStage - 1]
         : commander ? [1.8, 2.2, 2.8, 4.8, 4.2][effect.attackStage - 1]
+        : shock ? 10.5 : ironCombo ? [0.9, 1.1, 1.0, 1.2, 1.5, 10.0][effect.attackStage - 1]
         : skill ? (shield ? 9.5 : 7.5) : heavy ? 6 : 4.5;
       if (!(effect.mounted && effect.shape.type === 'arrow')) {
         hitPause = Math.max(hitPause, solid ? pause : contact ? .023 : 0);
