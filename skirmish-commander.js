@@ -2,25 +2,31 @@
   'use strict';
 
   const CELL_WIDTH = 512;
+  const FINISH_SETTLE = .63;
   const STRIDE_LENGTH = 112;
+  const STIRRUP_DEPTH = 38;
   const TAU = Math.PI * 2;
   const sheets = [
     ['ground', 360, 2.70], ['cuts-a', 360, 2.70], ['cuts-b', 360, 2.70],
     ['extras', 360, 2.70], ['rider', 360, 2.52], ['links', 528, 2.95], ['rider-links', 528, 3.25],
+    ['turn', 528, 3.12], ['finish', 528, 2.96], ['swing-links', 528, 3.26],
   ];
 
   // Each cell is one cutout. The anchor is under the hips on foot and at the seat
   // on horseback. A second point, when present, marks the spearhead or rein hand.
-  function cels(sheet, marks) {
-    const [, height, scale] = sheets[sheet];
-    return marks.map(([x, y, pointX, pointY], index) => ({
-      sheet,
-      crop: [index % 4 * CELL_WIDTH, Math.floor(index / 4) * height, CELL_WIDTH, height],
-      x: -(x + 64) / scale,
-      y: -(y + 8) / scale,
-      scale,
-      point: pointX === undefined ? null : [(pointX - x) / scale, (pointY - y) / scale],
-    }));
+  function cels(sheet, marks, scales = {}) {
+    const [, height, defaultScale] = sheets[sheet];
+    return marks.map(([x, y, pointX, pointY], index) => {
+      const scale = scales[index] ?? defaultScale;
+      return {
+        sheet,
+        crop: [index % 4 * CELL_WIDTH, Math.floor(index / 4) * height, CELL_WIDTH, height],
+        x: -(x + 64) / scale,
+        y: -(y + 8) / scale,
+        scale,
+        point: pointX === undefined ? null : [(pointX - x) / scale, (pointY - y) / scale],
+      };
+    });
   }
 
   const ground = cels(0, [
@@ -29,12 +35,12 @@
     [224, 307], [228, 236], [216, 300], [216, 307],
   ]);
   const a = cels(1, [
-    [176, 318], [197, 319, 34, 20], [181, 319, 363, 298], [171, 319, 374, 284],
-    [148, 304], [170, 303, 366, 276], [151, 304, 387, 260], [225, 305, 23, 255],
+    [176, 318], [188, 319, 34, 20], [178, 319, 363, 298], [181, 319, 374, 284],
+    [148, 304], [155, 303, 366, 276], [165, 304, 387, 260], [231, 305, 23, 255],
     [209, 308], [221, 304, -6, 160], [175, 303, 408, 133], [175, 317, 365, 9],
   ]);
   const b = cels(2, [
-    [167, 327], [198, 272, 351, 7], [181, 326, 359, 324], [176, 324, 347, 323],
+    [151, 327], [198, 272, 351, 7], [181, 326, 359, 324], [176, 324, 347, 323],
     [230, 311], [186, 309], [191, 306, 380, 141], [191, 302, 373, 80],
     [193, 236], [177, 287, 360, 286], [178, 314, 365, 313], [173, 313, 367, 193],
   ]);
@@ -50,13 +56,29 @@
     [196, 148], [181, 142, 325, 9], [178, 149, 367, 213], [189, 144, 295, 101],
   ]);
   const link = cels(5, [
-    [174, 439, 365, 66], [153, 432, 374, 389], [187, 436, 379, 260], [172, 400, 363, 363],
+    [160, 439, 365, 66], [177, 432, 374, 389], [187, 436, 379, 260], [172, 400, 363, 363],
     [187, 432, 405, 278], [177, 436, 383, 84], [142, 439, 387, 234], [165, 362, 363, 229],
   ]);
   const riderLink = cels(6, [
     [163, 274], [169, 274, 372, 171], [153, 274, 382, 325], [256, 277, 10, 198],
     [174, 272, 368, 95], [173, 271, 380, 356], [176, 263], [220, 278, 357, 217],
   ]);
+  const turn = cels(7, [
+    [232, 444], [213, 443], [235, 445], [232, 444],
+    [165, 436], [142, 431], [157, 432, 410, 243], [174, 438],
+  ]);
+  // Register the whole finishing cels to the lead sole and eye line of the slam.
+  // The small shear keeps the eye line steady while the shoulder carries the sweep.
+  const finishShear = [.15, .12, .072, .072, .035, 0, .029, -.049];
+  const finish = cels(8, [
+    [189, 431], [188, 431], [188, 431], [189, 431],
+    [188, 431, 389, 248], [185, 431], [187, 431], [216, 431],
+  ], { 0: 3.09, 1: 3.10, 2: 3.10, 3: 3.10, 4: 3.27, 6: 3.10, 7: 2.94 })
+    .map((frame, index) => ({ ...frame, shear: finishShear[index] }));
+  const swingLink = cels(9, [
+    [218, 459], [199, 464], [190, 458], [174, 461],
+    [222, 454], [215, 456], [190, 459], [242, 461],
+  ], { 4: 3.74, 5: 3.79, 6: 3.44 });
 
   // Trace the far thigh and boot in each original cel. Both passes still use
   // the same full sprite and saddle anchor, with the horse between the passes.
@@ -96,15 +118,25 @@
   // Windup and follow-through sample their own normalized clocks. Contact
   // always plays when the rules release the strike, including held combos and AI.
   const swings = [
-    { wind: [[0, a[0]], [.29, a[1]], [.76, link[0]]], contact: a[2], follow: [[.46, a[3]]], from: link[0], bend: -25 },
-    { wind: [[0, a[4]], [.25, a[5]], [.65, link[1]]], contact: a[6], follow: [[.49, a[7]]], from: a[5], bend: 27 },
-    { wind: [[0, a[8]], [.33, a[9]], [.75, link[2]]], contact: a[10], follow: [[.64, a[11]]], from: a[9], bend: 38 },
-    { wind: [[0, b[0]], [.26, b[1]], [.72, link[3]]], contact: b[2], follow: [[.42, b[3]]], from: b[1], bend: -22, heavy: true },
-    { wind: [[0, b[4]], [.26, b[5]], [.75, link[4]]], contact: b[6],
-      follow: [[.29, link[5]], [.56, b[7]], [.82, ground[0]]], from: link[4], bend: 48, heavy: true },
+    { wind: [[0, a[0]], [.29, a[1]], [.76, link[0]]], contact: a[2], follow: [[.46, a[3]]] },
+    { wind: [[0, a[3]], [.25, a[5]], [.72, link[1]]], contact: a[6], follow: [[.49, a[7]]] },
+    {
+      lead: a[7],
+      wind: [[0, turn[0]], [.16, turn[1]], [.29, turn[2]], [.42, turn[3]], [.55, swingLink[0]],
+        [.68, swingLink[1]], [.85, swingLink[6]]],
+      contact: turn[6], follow: [[.28, swingLink[2]], [.72, swingLink[3]]],
+    },
+    { wind: [[0, b[0]], [.16, turn[7]], [.32, b[1]], [.72, link[3]]], contact: b[2], follow: [[.42, b[3]]] },
+    {
+      lead: b[3],
+      wind: [[0, finish[0]], [.23, finish[1]], [.50, finish[2]], [.78, finish[3]]],
+      contact: finish[4], follow: [[.24, finish[6]], [FINISH_SETTLE, finish[7]]],
+    },
   ];
   const skill = { wind: [[0, extra[0]], [.30, extra[1]], [.77, link[6]]], contact: extra[2],
     follow: [[.34, extra[3]], [.81, ground[0]]], from: extra[1], bend: 46, heavy: true };
+  const spearCounter = { wind: [[0, extra[4]], [.22, link[0]], [.65, link[4]]], contact: extra[2],
+    follow: [[.43, link[4]], [.77, extra[5]]], from: link[0], bend: -16 };
   const aerial = { wind: [[0, b[8]], [.29, link[7]], [.58, b[9]]], contact: b[10],
     follow: [[.32, b[11]], [.76, ground[0]]], from: link[7], bend: -22, heavy: true };
   const mountedSwings = [
@@ -142,25 +174,40 @@
       const t = fraction(unit.jump.left, unit.jump.duration);
       return { frame: t < .21 ? rider[2] : t < .71 ? rider[3] : riderLink[7], reins: true };
     }
-    const step = Math.floor(cycle(unit.horseCycle || 0) * 4);
-    return { frame: rider[horseGait > .58 ? [1, 2, 2, 1][step] : 0], reins: true };
+    if (!horseGait) return { frame: rider[0], reins: true };
+    // The saddle peaks near the end of the stride. The knees give as it rises,
+    // and the shoulders follow a little later while the boots stay near the irons.
+    const stride = ((unit.horseCycle ?? 0) - .81) * TAU;
+    const seatDrop = horseGait * (-.9 + 1.7 * Math.cos(stride));
+    const carry = {
+      seatDrop,
+      stretch: 1 - seatDrop / STIRRUP_DEPTH,
+      shear: -horseGait * (.105 + .044 * Math.sin(stride)),
+    };
+    return { frame: rider[0], reins: true, carry };
   }
 
   function swingFrame(track, action, reducedMotion) {
     if (!action.hit) {
       const progress = fraction(action.left, action.windup);
-      const frame = reducedMotion ? track.wind[0][1] : sample(track.wind, progress);
+      const linked = track.lead && action.chain > .62 && progress < .075;
+      const frame = reducedMotion ? track.wind[0][1] : linked ? track.lead : sample(track.wind, progress);
       return { frame, progress };
     }
     const age = Math.max(0, action.recovery - action.left);
     const frame = reducedMotion ? track.contact : sample(track.follow, fraction(action.left, action.recovery)) ?? track.contact;
-    return { frame, trail: track, age };
+    return { frame, trail: track.from ? track : null, age };
   }
 
   function selectFrame(unit, reducedMotion, mounted, horseGait, now) {
     if (!mounted && (unit.hp <= 0 || unit.falling)) return { frame: extra[11] };
-    const { action, combo, jump, flourish, flourishExit, phase = 0, gait = 0 } = unit;
+    const { action, combo, jump, flourish, flourishExit, spearGuard, phase = 0, gait = 0 } = unit;
     const stage = action?.attackStage;
+    if (!mounted && action?.kind === 'counter') {
+      const pose = swingFrame(spearCounter, action, reducedMotion);
+      if (!action.hit) pose.recoil = 1.5 * Math.max(0, 1 - pose.progress / .42) ** 2;
+      return pose;
+    }
     const track = mounted ? action?.mounted && mountedSwings[stage - 1]
       : action?.aerial ? aerial : action?.kind === 'skill' ? skill : swings[stage - 1];
     if (track) {
@@ -168,6 +215,10 @@
       if (mounted && !reducedMotion) pose.pitch = saddlePitch(track, action);
       if (track === swings[3] && pose.progress > .18 && !reducedMotion) {
         pose.lift = 40 * Math.sin(Math.PI * (pose.progress - .18) / .82);
+      }
+      if (pose.frame === finish[7] && !reducedMotion) {
+        const t = (fraction(action.left, action.recovery) - FINISH_SETTLE) / (1 - FINISH_SETTLE);
+        pose.stretch = .94 + .16 * t * t * (3 - 2 * t);
       }
       return pose;
     }
@@ -178,6 +229,7 @@
       const t = fraction(jump.left, jump.duration);
       return { frame: ground[t < .14 ? 8 : t < .51 ? 9 : t < .89 ? 10 : 11] };
     }
+    if (spearGuard) return { frame: !reducedMotion && spearGuard.age < .055 ? extra[5] : extra[4] };
     if (flourish || flourishExit?.weight > .52) {
       const index = reducedMotion ? 1 : Math.floor(cycle((flourish ?? flourishExit).phase) * 4);
       return { frame: extra[4 + index], recoil: unit.flourishRecoil };
@@ -243,9 +295,13 @@
 
     function reinGrip(unit, reducedMotion, horseGait, jumpLean) {
       if (unit.action?.mounted) return null;
-      const { frame, reins } = mountedFrame(unit, reducedMotion, horseGait);
+      const { frame, reins, carry } = mountedFrame(unit, reducedMotion, horseGait);
       if (!reins) return null;
-      const [x, y] = frame.point;
+      let [x, y] = frame.point;
+      if (carry) {
+        x += y * carry.shear;
+        y = y * carry.stretch + carry.seatDrop;
+      }
       const seat = saddle();
       const angle = tilt(reducedMotion, horseGait, jumpLean);
       return { x: seat.x + x * Math.cos(angle) - y * Math.sin(angle),
@@ -253,7 +309,7 @@
     }
 
     function draw(ctx, unit, reducedMotion, elevation = 0, mounted = false, horseGait = 0, jumpLean = 0, behindHorse = false) {
-      const { frame, lift = 0, trail, age, recoil = 0, pitch = 0 } =
+      const { frame, lift = 0, trail, age, recoil = 0, pitch = 0, stretch = 1, carry } =
         selectFrame(unit, reducedMotion, mounted, horseGait, performance.now() / 1000);
       const air = elevation + lift;
       const image = images[frame.sheet];
@@ -264,8 +320,10 @@
         const seat = saddle();
         ctx.translate(seat.x, seat.y - air);
         ctx.rotate(tilt(reducedMotion, horseGait, jumpLean) + pitch);
+        if (carry) ctx.transform(1, 0, carry.shear, carry.stretch, 0, carry.seatDrop);
       } else {
         ctx.translate(reducedMotion ? 0 : -4 * recoil, -air);
+        if (frame.shear || stretch !== 1) ctx.transform(1, 0, frame.shear ?? 0, stretch, 0, 0);
       }
       if (!mounted && trail && !reducedMotion) trace(ctx, trail, age);
       if (mounted) {
@@ -294,7 +352,12 @@
       return [seat.x + x * Math.cos(pitch) - y * Math.sin(pitch), seat.y + x * Math.sin(pitch) + y * Math.cos(pitch)];
     }
 
-    return { draw, drawFarLeg, reinGrip, strideLength: STRIDE_LENGTH, slamPoint, mountedTip };
+    function groundTip(stage) {
+      const { point: [x, y], shear = 0 } = swings[stage - 1].contact;
+      return [x + y * shear, y];
+    }
+
+    return { draw, drawFarLeg, reinGrip, strideLength: STRIDE_LENGTH, slamPoint, mountedTip, groundTip };
   }
 
   globalThis.SkirmishCommander = { create };

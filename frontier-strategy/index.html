@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh-CN" data-frontier-strategy>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#171613">
+  <title>乱世先锋：四军争关 · 军师版</title>
+  <base href="../">
+  <link rel="stylesheet" href="./frontier-strategy/style.css">
+</head>
+<body>
+  <main class="game-shell skirmish-shell" aria-label="乱世先锋 四军争关 · 军师版">
+    <header class="topbar">
+      <div class="brand"><span class="seal" aria-hidden="true">先锋</span><div><strong>乱世先锋</strong><small id="skirmish-mode">四军争关 · 军师版</small></div></div>
+      <div class="army-readout" id="skirmish-armies"><span class="jade-dot"></span><span id="skirmish-ally-name">青玉军</span><b id="skirmish-allies">2</b><i>VS</i><b id="skirmish-enemies">2</b><span id="skirmish-enemy-name">赤旗军</span><span class="red-dot"></span></div>
+      <div class="army-readout frontier-armies" id="frontier-armies" aria-label="四方兵力与资源" hidden>
+        <span class="frontier-faction">青玉军 <b id="frontier-ally">18</b><small id="frontier-ally-grain">粮 12</small><small data-eco="ally"></small><span class="frontier-buffs" data-buffs="ally" hidden></span></span>
+        <span class="frontier-faction">赤旗军 <b id="frontier-enemy">18</b><small id="frontier-enemy-grain">粮 12</small><small data-eco="enemy"></small><span class="frontier-buffs" data-buffs="enemy" hidden></span></span>
+        <span class="frontier-faction">玄甲军 <b id="frontier-third">18</b><small id="frontier-third-grain">粮 12</small><small data-eco="third"></small><span class="frontier-buffs" data-buffs="third" hidden></span></span>
+        <span class="frontier-faction">金戈军 <b id="frontier-fourth">18</b><small id="frontier-fourth-grain">粮 12</small><small data-eco="fourth"></small><span class="frontier-buffs" data-buffs="fourth" hidden></span></span>
+      </div>
+      <div class="mode-actions">
+        <details class="game-menu">
+          <summary>玩法菜单</summary>
+          <nav class="game-menu-panel" aria-label="玩法导航"></nav>
+        </details>
+        <button class="sound-toggle" id="skirmish-sound" type="button" aria-label="战斗音效" aria-pressed="true">♫ <span>音效开</span></button>
+      </div>
+    </header>
+    <div class="skirmish-rosters">
+      <div class="skirmish-team" id="skirmish-ally-team" aria-label="青玉军武将，可切换操控"></div>
+      <div class="skirmish-team enemy-team" id="skirmish-enemy-team" aria-label="赤旗军武将"></div>
+    </div>
+    <section class="battlefield skirmish-field" aria-label="横版武将战场">
+      <canvas id="battle-canvas" aria-label="WASD 或方向键移动，J 普攻，K 技能，左 Shift 闪避，数字 1 或 2 切换武将"></canvas>
+      <div class="canvas-vignette"></div>
+      <div class="frontier-tools" id="frontier-tools" hidden>
+        <button id="frontier-map-toggle" type="button" aria-pressed="false">全图 <kbd>M</kbd></button>
+        <button id="frontier-spectator-speed" type="button" title="切换战斗倍速（1×、2×、4×）" hidden>倍速 1×</button>
+        <button id="frontier-recruit" type="button">征兵 <kbd>R</kbd></button>
+        <button id="frontier-switch-control" type="button" title="切换主将与军师，另一方交由 AI 接管" hidden><span>切换军师</span> <kbd>Tab</kbd></button>
+        <button id="frontier-follow-cavalry" type="button" aria-pressed="false" hidden>骑兵镜头 <kbd>Q</kbd></button>
+        <button id="frontier-slow-cavalry" type="button" aria-pressed="false" hidden><span>速度 1×</span></button>
+      </div>
+      <details class="frontier-economy" id="frontier-economy" hidden>
+        <summary>营建 <kbd>B</kbd></summary>
+        <div class="frontier-work-orders">
+          <section class="frontier-relics" aria-labelledby="frontier-relic-title">
+            <h3 id="frontier-relic-title">主将神兵</h3>
+            <div class="frontier-relic-grid" id="frontier-relic-orders"></div>
+          </section>
+          <section aria-labelledby="frontier-forge-title" data-facility="smith">
+            <h3 id="frontier-forge-title">铁匠营</h3>
+            <h4>武器锻造</h4><div id="frontier-weapon-orders" class="frontier-order-grid"></div>
+            <h4>防具锻造</h4><div id="frontier-armor-orders" class="frontier-order-grid"></div>
+          </section>
+          <section aria-labelledby="frontier-kitchen-title" data-facility="kitchen">
+            <h3 id="frontier-kitchen-title">腌臜堂口</h3>
+            <div id="frontier-hunter-order" class="frontier-order-grid"></div>
+            <h4>料理与备餐</h4>
+            <div id="frontier-kitchen-orders" class="frontier-order-grid"></div>
+          </section>
+          <section aria-labelledby="frontier-workshop-title" data-facility="workshop">
+            <h3 id="frontier-workshop-title">工坊</h3>
+            <div id="frontier-siege-orders" class="frontier-order-grid"></div>
+          </section>
+        </div>
+      </details>
+      <div class="field-topline"><span><i></i><span id="skirmish-location">落日原 · 武将演武</span></span><span class="skirmish-objective" id="skirmish-objective" aria-live="polite" hidden></span><span id="frontier-terrain" class="frontier-terrain" hidden>泥泽林莽 · 移速 49%</span><span id="skirmish-clock">列阵待发</span></div>
+      <div class="skirmish-ready" id="skirmish-ready">
+        <h1 id="skirmish-title">四军争关 · 军师版</h1>
+        <p id="skirmish-description"></p>
+        <div class="training-loadout">
+          <label>战场<select id="skirmish-arena"><option value="plain">落日原</option><option value="ford">苇渡滩</option></select></label>
+          <label hidden>阵营领军<select id="skirmish-lineup"><option value="standard">常规 2v2</option><option value="ally">青玉主将领衔</option><option value="both">双雄 2v2</option></select></label>
+          <label hidden>出战主将<select id="skirmish-commander-player"><option value="vanguard">白袍小将</option><option value="tactician">青衫剑帅</option><option value="bowmaster">游射弓将</option><option value="iron">铁山</option></select></label>
+          <label hidden>赤旗主将<select id="skirmish-commander-opponent"><option value="tactician">青衫剑帅</option><option value="vanguard">白袍小将</option><option value="bowmaster">游射弓将</option><option value="iron">铁山</option></select></label>
+          <label hidden>我方<select id="training-player"><option value="spear">长枪</option><option value="shield">刀盾</option></select></label>
+          <label hidden>对手<select id="training-opponent"><option value="shield">刀盾</option><option value="spear">长枪</option></select></label>
+          <label hidden>阵型<select id="charge-formation"><option value="loose">散兵</option><option value="shield">密集盾阵</option><option value="spear">架枪阵</option></select></label>
+        </div>
+        <div class="skirmish-ready-actions">
+          <button id="skirmish-start" type="button">开战 <kbd>Space</kbd></button>
+          <button id="skirmish-ai-start" type="button" hidden>AI 对练</button>
+          <a id="frontier-mode-link" href="./frontier-strategy/index.html?spectator=1" hidden>观察者模式</a>
+        </div>
+      </div>
+      <div class="result-overlay skirmish-result" id="skirmish-result" hidden>
+        <strong id="skirmish-result-title" role="status"></strong>
+        <button id="skirmish-retry" type="button">再战一局 <kbd>Space</kbd></button>
+      </div>
+    </section>
+    <footer class="command-deck skirmish-deck">
+      <div class="skirmish-control-info">
+        <b id="skirmish-selected"></b>
+        <span class="frontier-horse-status" id="frontier-horse-status" hidden><span id="frontier-horse-readout"></span> <button id="frontier-horse-revive" type="button" hidden>急征 · 40 铁</button></span>
+        <span><kbd>WASD</kbd> / <kbd>方向键</kbd> <span id="skirmish-move-label">移动</span> <span id="skirmish-mount-hint" hidden><kbd>E</kbd> <span>上下马</span></span></span>
+        <span id="skirmish-jump-hint" hidden><kbd>Space</kbd> 跳跃 · 空中 <kbd>J</kbd> <span>下劈</span></span>
+        <span id="skirmish-horse-jump-hint" hidden><kbd>Space</kbd> 骑马跳跃</span>
+        <span id="skirmish-flourish-hint" hidden><kbd>L</kbd> <span>长按摇枪花</span></span>
+        <span id="skirmish-spear-guard-hint" hidden><kbd>I</kbd> <span>长按防御 · 近战弹反</span></span>
+        <span id="frontier-spectator-hint" hidden>鼠标左键拖动战场 · 点击小地图跳转 · <kbd>M</kbd> 全图</span>
+        <span id="frontier-strategist-hint" hidden><kbd>Space</kbd> 回营 · 左拖移镜 · 右键选兵、框选与下令</span>
+      </div>
+      <div class="command-actions" id="skirmish-combat-actions">
+        <button class="command-button" id="skirmish-attack" type="button"><kbd>J</kbd><span><b>普攻</b><small>按住 J 或补按接招</small></span><output></output></button>
+        <button class="command-button skirmish-skill" id="skirmish-skill" type="button"><kbd>K</kbd><span><b></b><small></small></span><output></output></button>
+        <button class="command-button" id="skirmish-dash" type="button"><kbd>左 Shift</kbd><span><b>闪避</b><small>快速位移</small></span><output></output></button>
+        <button class="command-button skirmish-banner" id="skirmish-banner" type="button" hidden><kbd>L</kbd><span><b>扬旗督战</b><small>短按举旗 / 长按连弩</small></span><output></output></button>
+        <button class="command-button skirmish-medicine" id="skirmish-medicine" type="button" hidden><kbd>H</kbd><span><b>伤药</b><small>包扎恢复 25% 生命</small></span><output></output></button>
+      </div>
+      <div id="frontier-field-orders" hidden>
+        <div class="frontier-tactic-group">
+          <span class="frontier-tactic-label">战式 <output id="frontier-stance-cooldown"></output></span>
+          <div class="command-actions">
+            <button class="command-button" data-stance="focus" type="button" aria-pressed="false" title="集火，克制散游阵"><kbd>1</kbd><b>聚锋阵</b></button>
+            <button class="command-button" data-stance="wall" type="button" aria-pressed="false" title="结队稳进，克制聚锋阵"><kbd>2</kbd><b>铁壁阵</b></button>
+            <button class="command-button" data-stance="skirmish" type="button" aria-pressed="false" title="散开迂回，克制铁壁阵"><kbd>3</kbd><b>散游阵</b></button>
+          </div>
+        </div>
+        <div class="frontier-tactic-group">
+          <span class="frontier-tactic-label">选中指令 <output id="frontier-order-hint" aria-live="polite"></output></span>
+          <div class="command-actions">
+            <button class="command-button" data-field-order="advance" type="button" aria-pressed="false" title="加速 35%，持续 5 秒"><kbd>Z</kbd><b>突进</b><output></output></button>
+            <button class="command-button" data-field-order="hold" type="button" aria-pressed="false" title="固守当前位置"><kbd>X</kbd><b>固守</b></button>
+            <button class="command-button" data-field-order="withdraw" type="button" aria-pressed="false" title="退至安全据点或本营"><kbd>C</kbd><b>撤退</b></button>
+            <button class="command-button" data-field-order="auto" type="button" aria-pressed="false" title="解除当前指令，恢复自动"><kbd>V</kbd><b>自动</b></button>
+          </div>
+        </div>
+      </div>
+      <div class="command-actions charge-actions" hidden>
+        <button class="command-button" id="charge-launch" type="button"><kbd>Space</kbd><span><b>冲锋</b><small>加速接敌</small></span></button>
+        <button class="command-button" id="charge-rally" type="button"><kbd>R</kbd><span><b>回旗集结</b><small>退回起跑线</small></span></button>
+        <button class="command-button" id="charge-follow" type="button"><kbd>J</kbd><span><b>步兵跟进</b><small>从缺口穿过阵线</small></span></button>
+      </div>
+      <button class="restart-icon" id="skirmish-restart" type="button" title="重新列阵" aria-label="重新列阵">↻</button>
+    </footer>
+  </main>
+  <script src="./frontier-strategy/skirmish-frontier-strategist.js"></script>
+  <script src="./frontier-strategy/skirmish-frontier-ecology.js"></script>
+  <script src="./frontier-strategy/skirmish-frontier.js"></script>
+  <script src="./frontier-strategy/skirmish-mounted-combo.js"></script>
+  <script src="./skirmish-charge-drill.js"></script>
+  <script src="./frontier-strategy/skirmish-frontier-cavalry.js"></script>
+  <script src="./skirmish-traffic.js"></script>
+  <script src="./frontier-strategy/skirmish-rules.js"></script>
+  <script src="./skirmish-rig.js"></script>
+  <script src="./frontier-strategy/skirmish-spearman.js"></script>
+  <script src="./frontier-strategy/skirmish-shieldman.js"></script>
+  <script src="./frontier-strategy/skirmish-archer.js"></script>
+  <script src="./frontier-strategy/skirmish-bow-commander.js"></script>
+  <script src="./frontier-strategy/skirmish-commander.js"></script>
+  <script src="./frontier-strategy/skirmish-tactician.js"></script>
+  <script src="./skirmish-iron.js"></script>
+  <script src="./skirmish-horse.js"></script>
+  <script src="./skirmish-cavalry.js"></script>
+  <script src="./frontier-strategy/skirmish-frontier-assets.js"></script>
+  <script src="./frontier-strategy/skirmish-frontier-ecology-view.js"></script>
+  <script src="./frontier-strategy/skirmish-scene.js"></script>
+  <script src="./game-menu.js"></script>
+</body>
+</html>

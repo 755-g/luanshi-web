@@ -59,3 +59,46 @@
 ## 三军争关开局战鼓
 
 `opening-drums.wav` 取自 sandyrb 在 Freesound 发布的 [TAIKO DRUM 001.wav](https://freesound.org/people/sandyrb/sounds/82712/)，由 Tyson Goodyear 演奏，许可为 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)。从[公开的高质量预览](https://cdn.freesound.org/previews/82/82712_14771-hq.mp3)裁取同一鼓击，去除直流偏移，将前五击略微加速并降低电平，按 0、0.20、0.44、0.81、1.02、1.32 秒叠为两组三击。每击做短淡入淡出，混音调至与上一版相近的音量。成品 2.85 秒，格式为 44.1 kHz、16 位、单声道 PCM WAV。
+
+## 弓箭命中音效
+
+`arrow-hit.wav` 取自 SFXMint 的 AI 生成音效 [Flesh Arrow Impact 01](https://sfxmint.com/sounds/arrow-impact-01)，许可为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)。游戏使用原始下载文件 `sfxmint-arrow-impact-01.wav`，仅重命名，格式为 44.1 kHz、16 位、双声道 PCM WAV。
+
+## 贯阵箭破风音效
+
+`arrow-pierce.wav` 使用 `flourish-shoulder.wav` 的竹棍破风录音作为两层错位、变速的风声底材。原始录音为 Iwan “qubodup” Gabovitch 的 `swosh-22.flac`，许可为 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)，来源见上方摇枪花音效。弓弦瞬态、下降的风啸和低频尾音均为本项目程序合成。混音时做了滤波、淡出和峰值调整。成品 0.58 秒，44.1 kHz、16 位、单声道 PCM WAV。
+
+## 游射弓将普攻与连珠散射音效
+
+以下音效取自 brendan89 的 [Regular Arrow Shot](https://freesound.org/people/brendan89/sounds/321552/)，为木弓录音，许可为 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。从[公开音频预览](https://cdn.freesound.org/previews/321/321552_5488813-hq.mp3)裁取约 0.77 至 1.03 秒间的放箭声，按用途调整片段长度、播放速度和峰值，并做轻度低频滤除及短淡入淡出。成品为 44.1 kHz、16 位、单声道 PCM WAV。
+
+| 游戏文件 | 用途 |
+| --- | --- |
+| `arrow-steady.wav` | 稳射，每支箭一声短弦响 |
+| `arrow-triple.wav` | 三箭齐发，单次较响的离弦声 |
+| `arrow-quick.wav` | 快射，每支箭一声较短的离弦声 |
+| `arrow-heavy.wav` | 普攻收尾重箭，略微放慢的离弦声 |
+| `arrow-volley.wav` | 连珠散射，每轮一次，播放速度略有变化 |
+
+## 铁山普攻命中音效
+
+取自 DavidW 在 OpenGameArt 发布的 [Punch SFX](https://opengameart.org/content/punch-sfx)，采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 许可。
+
+| 游戏文件 | 原始音效 | 用途 |
+| --- | --- | --- |
+| `fist-light.wav` | `punch_1.wav` | 第一、三、五记轻拳命中 |
+| `fist-light-alt.wav` | `punch_8.wav` | 第二、四记轻拳命中 |
+| `fist-heavy.wav` | `punch_9.wav` | 破山重拳命中 |
+
+游戏版裁至撞击起点，混为单声道，做了滤波、短淡入淡出和电平调整。成品为 44.1 kHz、16 位 PCM WAV，游戏按连招段数调整播放速度。
+
+## 铁山普攻破风音效
+
+取自 Soundholder 在 Freesound 发布的 [swipes and whooshes tshirt fast and short swings stereo ORTF 8040.wav](https://freesound.org/people/Soundholder/sounds/425856/)，许可为 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)。来源为该录音的[公开高质量预览](https://cdn.freesound.org/previews/425/425856_4421503-hq.mp3)。
+
+| 游戏文件 | 预览片段 | 用途 |
+| --- | --- | --- |
+| `fist-swing.wav` | 0.352–0.486 秒 | 前五记轻拳破风 |
+| `fist-swing-heavy.wav` | 5.206–5.432 秒 | 破山重拳破风 |
+
+两段均转为单声道，经过变速、滤波、短淡入淡出和电平调整。成品为 44.1 kHz、16 位 PCM WAV。
